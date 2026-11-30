@@ -97,6 +97,8 @@ namespace TeamTrack.DTOs
         public int CreatedByUserId { get; set; }
         public string? RaisedBuild { get; set; }
         public string? FixedBuild { get; set; }
+        public string? FutureReleaseReason { get; set; }
+        public string? TargetRelease { get; set; }
     }
 
     public class UpdateWorkItemDueDateRequestDto
@@ -118,6 +120,10 @@ namespace TeamTrack.DTOs
         public string? RaisedBillNumber { get; set; }
         public bool? DeveloperBillLock { get; set; }
         public string? FixedBuild { get; set; }
+        /// <summary>Optional. Only used when moving to future_release.</summary>
+        public string? Reason { get; set; }
+        /// <summary>Optional. Only used when moving to future_release.</summary>
+        public string? TargetRelease { get; set; }
     }
 
     public class ReassignWorkItemRequestDto

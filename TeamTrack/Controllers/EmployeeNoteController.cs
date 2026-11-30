@@ -10,7 +10,7 @@ namespace TeamTrack.Controllers
 {
     [ApiController]
     [Route("api/employees")]
-    [Authorize(Roles = "ProductManager")]
+    [Authorize(Roles = "ProductManager,Marketing")]
     public class EmployeeNoteController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -18,6 +18,29 @@ namespace TeamTrack.Controllers
         public EmployeeNoteController(AppDbContext context)
         {
             _context = context;
+        }
+
+        /// <summary>Note history of one person, newest first. Same shape as NoteHistory on the PM dashboard.</summary>
+        [HttpGet("{employeeId}/notes")]
+        public async Task<IActionResult> GetNotes(int employeeId)
+        {
+            var exists = await _context.Users.AnyAsync(u => u.Id == employeeId && (u.UserType == "Employee" || u.UserType == "Marketing" || u.UserType == "Both"));
+            if (!exists)
+                return NotFound(ApiResponse<object>.FailureResponse("Employee not found."));
+
+            var notes = await _context.DailyStatusNotes
+                .Where(n => n.EmployeeId == employeeId)
+                .OrderByDescending(n => n.CreatedAt)
+                .Select(n => new DailyStatusNoteDto
+                {
+                    Id = n.Id,
+                    NoteText = n.NoteText,
+                    CreatedAt = n.CreatedAt,
+                    CreatedByName = n.CreatedBy != null ? n.CreatedBy.Name : "Unknown"
+                })
+                .ToListAsync();
+
+            return Ok(ApiResponse<List<DailyStatusNoteDto>>.SuccessResponse(notes, "Notes fetched successfully."));
         }
 
         [HttpPost("{employeeId}/notes")]
@@ -55,7 +78,7 @@ namespace TeamTrack.Controllers
             await _context.SaveChangesAsync();
 
             // Fetch PM name for the response DTO
-            var pmName = User.Identity?.Name ?? "Product Manager";
+            var pmName = User.Identity?.Name ?? "Unknown";
 
             var dto = new DailyStatusNoteDto
             {

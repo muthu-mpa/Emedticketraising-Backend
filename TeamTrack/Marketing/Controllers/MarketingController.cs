@@ -41,9 +41,9 @@ namespace TeamTrack.Marketing.Controllers
 
         [HttpGet("leads/queue")]
         public async Task<IActionResult> Queue([FromQuery] string? search, [FromQuery] string? channel, [FromQuery] string? campaign,
-            [FromQuery] string? temperature, [FromQuery] string? stage, [FromQuery] string? sort, [FromQuery] string? dir)
+            [FromQuery] string? temperature, [FromQuery] string? stage, [FromQuery] string? month, [FromQuery] string? sort, [FromQuery] string? dir)
             => Respond(await _marketing.QueueAsync(Me, new QueueQuery
-            { Search = search, Channel = channel, Campaign = campaign, Temperature = temperature, Stage = stage, Sort = sort, Dir = dir }));
+            { Search = search, Channel = channel, Campaign = campaign, Temperature = temperature, Stage = stage, Month = month, Sort = sort, Dir = dir }));
 
         /// <summary>Imports leads from an Excel file (.xlsx or .xls, form field "file") into the work queue.</summary>
         [HttpPost("leads/import")]
@@ -57,21 +57,71 @@ namespace TeamTrack.Marketing.Controllers
 
         /// <summary>The upload history (newest first), each with what can still be undone.</summary>
         [HttpGet("leads/imports")]
-        public async Task<IActionResult> Imports() => Respond(await _marketing.ImportsAsync(Me));
+        public async Task<IActionResult> Imports([FromQuery] bool archived = false) => Respond(await _marketing.ImportsAsync(Me, archived));
 
-        /// <summary>Undo an upload: deletes its leads that are still untouched in the queue.</summary>
-        [HttpPost("leads/imports/{id:guid}/undo")]
-        public async Task<IActionResult> UndoImport(Guid id) => Respond(await _marketing.UndoImportAsync(Me, id));
+        /// <summary>Archives an uploaded file with its leads that are still untouched in the queue (nothing is deleted).</summary>
+        [HttpPost("leads/imports/{id:guid}/archive")]
+        public async Task<IActionResult> ArchiveImport(Guid id) => Respond(await _marketing.ArchiveImportAsync(Me, id));
 
-        /// <summary>Removes (deletes) a lead that is waiting in the work queue.</summary>
-        [HttpDelete("leads/{id:guid}")]
-        public async Task<IActionResult> Remove(Guid id) => Respond(await _marketing.RemoveFromQueueAsync(Me, id));
+        /// <summary>Brings an archived file and the leads archived with it back to the queue.</summary>
+        [HttpPost("leads/imports/{id:guid}/restore")]
+        public async Task<IActionResult> RestoreImport(Guid id) => Respond(await _marketing.RestoreImportAsync(Me, id));
+
+        /// <summary>Downloads the original Excel file of an upload (raw file, not the envelope).</summary>
+        [HttpGet("leads/imports/{id:guid}/file")]
+        public async Task<IActionResult> DownloadImport(Guid id)
+        {
+            var result = await _marketing.GetImportFileAsync(Me, id);
+            if (!result.Success) return Respond(result);
+            Response.Headers["X-Content-Type-Options"] = "nosniff";
+            return File(result.Data!.Content, result.Data.ContentType, result.Data.FileName);
+        }
+
+        /// <summary>Adds one lead by hand (same fields as the Excel sheet). It lands in the work queue.</summary>
+        [HttpPost("leads")]
+        public async Task<IActionResult> CreateLead([FromBody] ManualLeadInput? body)
+            => body == null ? BadBody() : Respond(await _marketing.CreateLeadAsync(Me, body));
+
+        /// <summary>Moves a lead to the Do Not Disturb list (asked not to be contacted / unsubscribed). Body: { "reason": "..." } (optional).</summary>
+        [HttpPost("leads/{id:guid}/dnd")]
+        public async Task<IActionResult> SetDnd(Guid id, [FromBody] DndInput? body)
+            => Respond(await _marketing.SetDoNotDisturbAsync(Me, id, body?.Reason));
+
+        /// <summary>Takes a lead off the Do Not Disturb list again.</summary>
+        [HttpDelete("leads/{id:guid}/dnd")]
+        public async Task<IActionResult> RemoveDnd(Guid id) => Respond(await _marketing.RemoveDoNotDisturbAsync(Me, id));
+
+        /// <summary>The Do Not Disturb list (team-wide), most recently added first.</summary>
+        [HttpGet("leads/dnd")]
+        public async Task<IActionResult> DndList([FromQuery] string? search) => Respond(await _marketing.DoNotDisturbListAsync(Me, search));
+
+        /// <summary>Archives a lead that is waiting in the work queue (nothing is deleted).</summary>
+        [HttpPost("leads/{id:guid}/archive")]
+        public async Task<IActionResult> Archive(Guid id) => Respond(await _marketing.ArchiveAsync(Me, id));
+
+        /// <summary>Brings an archived lead back to the work queue.</summary>
+        [HttpPost("leads/{id:guid}/restore")]
+        public async Task<IActionResult> Restore(Guid id) => Respond(await _marketing.RestoreAsync(Me, id));
+
+        /// <summary>All archived leads, most recently archived first.</summary>
+        [HttpGet("leads/archived")]
+        public async Task<IActionResult> Archived([FromQuery] string? search) => Respond(await _marketing.ArchivedAsync(Me, search));
+
+        /// <summary>Edits the date (created date, drives "Waiting" and the month filter) of a lead waiting in the queue.</summary>
+        [HttpPut("leads/{id:guid}/date")]
+        public async Task<IActionResult> SetDate(Guid id, [FromBody] DateInput? body)
+            => body == null ? BadBody() : Respond(await _marketing.SetQueueDateAsync(Me, id, body.Date));
 
         [HttpGet("leads/bench")]
         public async Task<IActionResult> Bench([FromQuery] string? status) => Respond(await _marketing.BenchAsync(Me, status));
 
         [HttpGet("leads/{id:guid}")]
-        public async Task<IActionResult> Get(Guid id) => Respond(await _marketing.GetAsync(Me, id));
+        public async Task<IActionResult> Get(Guid id, [FromQuery] int? historyLimit) => Respond(await _marketing.GetAsync(Me, id, historyLimit));
+
+        /// <summary>Pages through a lead's history (newest first). kinds is an optional comma-separated filter, e.g. "Email sent,Reply received".</summary>
+        [HttpGet("leads/{id:guid}/history")]
+        public async Task<IActionResult> History(Guid id, [FromQuery] int skip = 0, [FromQuery] int take = 20, [FromQuery] string? kinds = null)
+            => Respond(await _marketing.HistoryAsync(Me, id, skip, take, kinds));
 
         [HttpPost("leads/{id:guid}/pick-up")]
         public async Task<IActionResult> PickUp(Guid id) => Respond(await _marketing.PickUpAsync(Me, id));

@@ -4,6 +4,12 @@ using TeamTrack.DTOs;
 
 namespace TeamTrack.Middleware
 {
+    /// <summary>A request the caller got wrong (not a server fault). ExceptionMiddleware answers it with a 400.</summary>
+    public class BadRequestException : Exception
+    {
+        public BadRequestException(string message) : base(message) { }
+    }
+
     public class ExceptionMiddleware
     {
         private readonly RequestDelegate _next;
@@ -31,7 +37,9 @@ namespace TeamTrack.Middleware
         private static async Task HandleExceptionAsync(HttpContext context, Exception ex)
         {
             context.Response.ContentType = "application/json";
-            context.Response.StatusCode = (int)HttpStatusCode.InternalServerError;
+            context.Response.StatusCode = ex is BadRequestException
+                ? (int)HttpStatusCode.BadRequest
+                : (int)HttpStatusCode.InternalServerError;
 
             var messages = new List<string>();
             Exception? current = ex;

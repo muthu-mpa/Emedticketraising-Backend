@@ -44,6 +44,14 @@ namespace TeamTrack.Marketing.Dtos
         public DateTime? PickedUpAt { get; set; }
         public DateTime? LastContactAt { get; set; }
         public int EmailsSent { get; set; }
+        /// <summary>Set when the lead is archived (null for active leads).</summary>
+        public DateTime? ArchivedAt { get; set; }
+        public string? ArchivedByName { get; set; }
+        /// <summary>True when the lead is on the Do Not Disturb list (never emailed again).</summary>
+        public bool IsDoNotDisturb { get; set; }
+        public DateTime? DndAt { get; set; }
+        public string? DndReason { get; set; }
+        public string? DndByName { get; set; }
     }
 
     public class LeadDetailDto : LeadSummaryDto
@@ -52,6 +60,19 @@ namespace TeamTrack.Marketing.Dtos
         public List<ImportedFieldDto> ImportedFields { get; set; } = [];
         /// <summary>Newest first.</summary>
         public List<HistoryEntryDto> History { get; set; } = [];
+        /// <summary>Total number of history entries of the lead (not just the ones in <see cref="History"/>).</summary>
+        public int HistoryTotal { get; set; }
+        /// <summary>True when <see cref="History"/> was cut by historyLimit; load the rest from GET /leads/{id}/history.</summary>
+        public bool HasMoreHistory { get; set; }
+    }
+
+    /// <summary>One page of a lead's history, newest first.</summary>
+    public class HistoryPageDto
+    {
+        public int Total { get; set; }
+        public int Skip { get; set; }
+        public bool HasMore { get; set; }
+        public List<HistoryEntryDto> Items { get; set; } = [];
     }
 
     public class ImportedFieldDto
@@ -96,22 +117,27 @@ namespace TeamTrack.Marketing.Dtos
         public int Duplicates { get; set; }
         /// <summary>Leads of this upload that still exist (some may have been removed, or moved to a work bench).</summary>
         public int Remaining { get; set; }
-        /// <summary>Leads of this upload that can still be removed by undo (untouched, still in the queue).</summary>
-        public int Undoable { get; set; }
-        public bool Undone { get; set; }
-        public DateTime? UndoneAt { get; set; }
-        public string? UndoneByName { get; set; }
-        public bool CanUndo { get; set; }
+        /// <summary>Leads of this upload that can still be archived with the file (untouched, still in the queue).</summary>
+        public int Archivable { get; set; }
+        /// <summary>True when the file is archived (listed in the Archive tab).</summary>
+        public bool Archived { get; set; }
+        public DateTime? ArchivedAt { get; set; }
+        public string? ArchivedByName { get; set; }
+        public bool CanArchive { get; set; }
+        /// <summary>True when the original Excel file is stored and can be downloaded (also after an undo).</summary>
+        public bool HasFile { get; set; }
     }
 
-    public class UndoImportResultDto
+    public class ArchiveImportResultDto
     {
         public Guid ImportId { get; set; }
         public string FileName { get; set; } = "";
-        /// <summary>Leads deleted by the undo.</summary>
-        public int Removed { get; set; }
-        /// <summary>Leads left alone because someone already started working on them.</summary>
+        /// <summary>Leads archived together with the file.</summary>
+        public int Archived { get; set; }
+        /// <summary>Leads left in place because someone already started working on them.</summary>
         public int Kept { get; set; }
+        /// <summary>Leads brought back by a restore.</summary>
+        public int Restored { get; set; }
     }
 
     public class LeadImportResultDto
@@ -132,6 +158,10 @@ namespace TeamTrack.Marketing.Dtos
         public int LeadsTracked { get; set; }
         public int EmailsSent { get; set; }
         public int WaitingInQueue { get; set; }
+        /// <summary>Archived leads (shown in the Archive tab).</summary>
+        public int Archived { get; set; }
+        /// <summary>Leads on the Do Not Disturb list.</summary>
+        public int DoNotDisturb { get; set; }
         public int OnMyBench { get; set; }
         /// <summary>Leads with a reply ÷ leads with an email sent, as a fraction between 0 and 1 (0 when no emails).</summary>
         public double ReplyRate { get; set; }
@@ -152,6 +182,29 @@ namespace TeamTrack.Marketing.Dtos
 
     public class StageInput { public string? Stage { get; set; } }
     public class ScoreInput { public int Score { get; set; } }
+    public class DateInput { public string? Date { get; set; } }
+    public class DndInput { public string? Reason { get; set; } }
+
+    /// <summary>A lead typed in by hand. Same fields as the Excel import sheet.</summary>
+    public class ManualLeadInput
+    {
+        /// <summary>"Organization" column. Required.</summary>
+        public string? Organization { get; set; }
+        /// <summary>"Contact Name" column. Required.</summary>
+        public string? ContactName { get; set; }
+        /// <summary>"Title / Role" column.</summary>
+        public string? Title { get; set; }
+        /// <summary>"ORG PHONE" column.</summary>
+        public string? OrgPhone { get; set; }
+        /// <summary>"Contact Number" column (the lead's own phone).</summary>
+        public string? ContactNumber { get; set; }
+        /// <summary>"EXACT LinkedIn URL" column.</summary>
+        public string? LinkedInUrl { get; set; }
+        /// <summary>"EMAIL (POSSIBLE)" column.</summary>
+        public string? Email { get; set; }
+        /// <summary>"ORG EMAIL" column.</summary>
+        public string? OrgEmail { get; set; }
+    }
     public class CloseInput { public string? Reason { get; set; } }
 
     /// <summary>The queue's filters, already parsed from the query string.</summary>
@@ -162,6 +215,8 @@ namespace TeamTrack.Marketing.Dtos
         public string? Campaign { get; set; }
         public string? Temperature { get; set; }
         public string? Stage { get; set; }
+        /// <summary>Month the lead was created, "yyyy-MM" (e.g. 2026-11).</summary>
+        public string? Month { get; set; }
         public string? Sort { get; set; }
         public string? Dir { get; set; }
     }

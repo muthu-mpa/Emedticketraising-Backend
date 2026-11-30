@@ -20,6 +20,7 @@ namespace TeamTrack.Marketing
             services.AddSingleton(TimeProvider.System);
             services.AddSingleton<IMarketingFileStore, MarketingFileStore>();
             services.AddScoped<IMarketingService, MarketingService>();
+            services.AddScoped<TeamTrack.Services.IDoNotDisturbCheck, DoNotDisturbCheck>();
             return services;
         }
 

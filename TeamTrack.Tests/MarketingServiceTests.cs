@@ -535,9 +535,9 @@ namespace TeamTrack.Tests
         {
             var l = new MarketingKit().Svc().Lookups();
             Assert.Equal(new[] { "New", "Contacted", "Replied", "Interested", "Closed" }, l.Stages);
-            Assert.Equal(new[] { "Email sent", "Reply received", "Call", "Note" }, l.LoggableKinds);
+            Assert.Equal(new[] { "Email sent", "Reply received", "Call", "Note", "WhatsApp", "LinkedIn", "Other" }, l.LoggableKinds);
             Assert.Contains("Buyer’s guide ebook", l.Campaigns);
-            Assert.Equal(10, l.HistoryKinds.Length);
+            Assert.Equal(15,l.HistoryKinds.Length);
         }
     }
 

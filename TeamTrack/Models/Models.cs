@@ -81,7 +81,7 @@ namespace TeamTrack.Models
         public string WorkNumber { get; set; } = string.Empty; // WRK-001
         public string Title { get; set; } = string.Empty;
         public string? Description { get; set; }
-        public string Status { get; set; } = "pending"; // pending, in_progress, completed
+        public string Status { get; set; } = "assigned"; // assigned, in_progress, completed ...
         public string Priority { get; set; } = "medium"; // low, medium, high
         public string WorkType { get; set; } = "Task"; // Epic, Task, Functional Requirements, Design Update, Bug
         public DateTime? StartDate { get; set; }
@@ -105,6 +105,10 @@ namespace TeamTrack.Models
         public bool DeveloperBillLock { get; set; } = false;
         public string? RaisedBuild { get; set; }
         public string? FixedBuild { get; set; }
+        /// <summary>Why the item was moved to future_release. Cleared when it is re-planned.</summary>
+        public string? FutureReleaseReason { get; set; }
+        /// <summary>Release the item is now planned for (free text). Cleared when it is re-planned.</summary>
+        public string? TargetRelease { get; set; }
 
         public Project? Project { get; set; }
         public Module? Module { get; set; }

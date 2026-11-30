@@ -15,11 +15,21 @@ namespace TeamTrack.Marketing.Services
         Task<WsResult<DashboardDto>> DashboardAsync(CurrentUser user);
         Task<WsResult<List<LeadSummaryDto>>> QueueAsync(CurrentUser user, QueueQuery query);
         Task<WsResult<List<LeadSummaryDto>>> BenchAsync(CurrentUser user, string? status);
-        Task<WsResult<LeadDetailDto>> GetAsync(CurrentUser user, Guid id);
+        Task<WsResult<LeadDetailDto>> GetAsync(CurrentUser user, Guid id, int? historyLimit = null);
+        Task<WsResult<HistoryPageDto>> HistoryAsync(CurrentUser user, Guid id, int skip, int take, string? kinds);
         Task<WsResult<LeadImportResultDto>> ImportAsync(CurrentUser user, IncomingFile file);
-        Task<WsResult<List<ImportHistoryDto>>> ImportsAsync(CurrentUser user);
-        Task<WsResult<UndoImportResultDto>> UndoImportAsync(CurrentUser user, Guid importId);
-        Task<WsResult<LeadSummaryDto>> RemoveFromQueueAsync(CurrentUser user, Guid id);
+        Task<WsResult<List<ImportHistoryDto>>> ImportsAsync(CurrentUser user, bool archived = false);
+        Task<WsResult<ArchiveImportResultDto>> ArchiveImportAsync(CurrentUser user, Guid importId);
+        Task<WsResult<ArchiveImportResultDto>> RestoreImportAsync(CurrentUser user, Guid importId);
+        Task<WsResult<AttachmentFile>> GetImportFileAsync(CurrentUser user, Guid importId);
+        Task<WsResult<LeadSummaryDto>> ArchiveAsync(CurrentUser user, Guid id);
+        Task<WsResult<LeadSummaryDto>> RestoreAsync(CurrentUser user, Guid id);
+        Task<WsResult<List<LeadSummaryDto>>> ArchivedAsync(CurrentUser user, string? search);
+        Task<WsResult<LeadSummaryDto>> CreateLeadAsync(CurrentUser user, ManualLeadInput input);
+        Task<WsResult<LeadSummaryDto>> SetDoNotDisturbAsync(CurrentUser user, Guid id, string? reason);
+        Task<WsResult<LeadSummaryDto>> RemoveDoNotDisturbAsync(CurrentUser user, Guid id);
+        Task<WsResult<List<LeadSummaryDto>>> DoNotDisturbListAsync(CurrentUser user, string? search);
+        Task<WsResult<LeadSummaryDto>> SetQueueDateAsync(CurrentUser user, Guid id, string? date);
         Task<WsResult<LeadDetailDto>> PickUpAsync(CurrentUser user, Guid id);
         Task<WsResult<LeadSummaryDto>> ReturnAsync(CurrentUser user, Guid id);
         Task<WsResult<LeadDetailDto>> SetStageAsync(CurrentUser user, Guid id, string? stage);
@@ -53,7 +63,7 @@ namespace TeamTrack.Marketing.Services
             [".txt"] = "text/plain", [".csv"] = "text/csv", [".zip"] = "application/zip",
         };
 
-        private static readonly string[] ContactKinds = ["Email sent", "Reply received", "Call"];
+        private static readonly string[] ContactKinds = ["Email sent", "Reply received", "Call", "WhatsApp", "LinkedIn"];
         private static readonly string[] SortKeys = ["score", "name", "created", "lastContact", "emails"];
         private const string NotOnBench = "This lead is not on your work bench.";
 
@@ -86,13 +96,17 @@ namespace TeamTrack.Marketing.Services
         public async Task<WsResult<DashboardDto>> DashboardAsync(CurrentUser user)
         {
             // team-wide, except onMyBench
-            var leads = await _db.Leads.AsNoTracking().Select(l => new { l.Stage, l.Channel, l.Campaign, l.Score, l.OwnerUserId }).ToListAsync();
+            var leads = await _db.Leads.AsNoTracking().Where(l => l.ArchivedAt == null && l.DndAt == null)
+                .Select(l => new { l.Stage, l.Channel, l.Campaign, l.Score, l.OwnerUserId }).ToListAsync();
+            var archived = await _db.Leads.AsNoTracking().CountAsync(l => l.ArchivedAt != null);
+            var dnd = await _db.Leads.AsNoTracking().CountAsync(l => l.DndAt != null);
             var emailsSent = await _db.History.AsNoTracking().CountAsync(h => h.Kind == "Email sent");
             var leadsWithEmail = await _db.History.AsNoTracking().Where(h => h.Kind == "Email sent").Select(h => h.LeadId).Distinct().CountAsync();
             var leadsWithReply = await _db.History.AsNoTracking().Where(h => h.Kind == "Reply received").Select(h => h.LeadId).Distinct().CountAsync();
             var emailsByCampaign = await (from h in _db.History.AsNoTracking()
                                           where h.Kind == "Email sent"
                                           join l in _db.Leads.AsNoTracking() on h.LeadId equals l.Id
+                                          where l.ArchivedAt == null && l.DndAt == null
                                           group h by l.Campaign into g
                                           select new { Campaign = g.Key, Count = g.Count() }).ToListAsync();
             var activity = await _db.Activity.AsNoTracking().OrderByDescending(a => a.At).Take(10).ToListAsync();
@@ -102,6 +116,8 @@ namespace TeamTrack.Marketing.Services
                 LeadsTracked = leads.Count,
                 EmailsSent = emailsSent,
                 WaitingInQueue = leads.Count(l => l.OwnerUserId == null && MarketingValues.IsOpen(l.Stage)),
+                Archived = archived,
+                DoNotDisturb = dnd,
                 OnMyBench = leads.Count(l => l.OwnerUserId == user.Id && MarketingValues.IsOpen(l.Stage)),
                 ReplyRate = leadsWithEmail == 0 ? 0 : Math.Round(Math.Min(1.0, (double)leadsWithReply / leadsWithEmail), 4),
                 ByStage = MarketingValues.Stages.Select(s => new StageCountDto { Stage = s, Count = leads.Count(l => l.Stage == s) }).ToList(),
@@ -131,7 +147,21 @@ namespace TeamTrack.Marketing.Services
                 ?? Validate(dir, ["asc", "desc"], "dir");
             if (bad != null) return WsResult<List<LeadSummaryDto>>.Fail(400, bad);
 
-            var q = _db.Leads.AsNoTracking().Where(l => l.OwnerUserId == null && l.Stage != MarketingValues.Closed);
+            DateTime? monthStart = null;
+            if (!string.IsNullOrWhiteSpace(query.Month))
+            {
+                if (!DateTime.TryParseExact(query.Month.Trim(), "yyyy-MM", System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None, out var parsed))
+                    return WsResult<List<LeadSummaryDto>>.Fail(400, "month must be in yyyy-MM format, e.g. 2026-11.");
+                monthStart = parsed;
+            }
+
+            var q = _db.Leads.AsNoTracking().Where(l => l.OwnerUserId == null && l.Stage != MarketingValues.Closed && l.ArchivedAt == null && l.DndAt == null);
+            if (monthStart is DateTime from)
+            {
+                var to = from.AddMonths(1);
+                q = q.Where(l => l.CreatedAt >= from && l.CreatedAt < to);
+            }
             if (!string.IsNullOrWhiteSpace(query.Search))
             {
                 var s = query.Search.Trim().ToLower();
@@ -191,11 +221,13 @@ namespace TeamTrack.Marketing.Services
             if (file.Length > MaxImportBytes) return WsResult<LeadImportResultDto>.Fail(400, $"The file is too large (max {MaxImportBytes / 1024 / 1024} MB).");
 
             List<List<string[]>> sheets;
+            byte[] original;
             try
             {
                 await using var stream = file.Open();
                 using var ms = new MemoryStream();
                 await stream.CopyToAsync(ms);
+                original = ms.ToArray();
                 ms.Position = 0;
                 sheets = ReadSheets(ms);
             }
@@ -293,14 +325,26 @@ namespace TeamTrack.Marketing.Services
             result.Imported = newLeads.Count;
             if (newLeads.Count > 0)
             {
-                _db.Leads.AddRange(newLeads);
-                _db.Imports.Add(new MkLeadImport
+                // keep the original file so it can be downloaded later; removed again if the database save fails
+                string? storedName = null;
+                try
                 {
-                    Id = importId, FileName = result.FileName, SizeBytes = file.Length, TotalRows = result.TotalRows, Imported = result.Imported,
-                    Skipped = result.Skipped, Duplicates = result.Duplicates, UploadedByUserId = user.Id, UploadedAt = now,
-                });
-                AddActivity($"{user.Name} imported {newLeads.Count} lead{(newLeads.Count == 1 ? "" : "s")} from {result.FileName}", now, user);
-                await _db.SaveChangesAsync();
+                    using var copy = new MemoryStream(original);
+                    storedName = await _files.SaveAsync(copy, ext.ToLowerInvariant());
+                    _db.Leads.AddRange(newLeads);
+                    _db.Imports.Add(new MkLeadImport
+                    {
+                        Id = importId, FileName = result.FileName, SizeBytes = file.Length, TotalRows = result.TotalRows, Imported = result.Imported,
+                        Skipped = result.Skipped, Duplicates = result.Duplicates, UploadedByUserId = user.Id, UploadedAt = now, StoragePath = storedName,
+                    });
+                    AddActivity($"{user.Name} imported {newLeads.Count} lead{(newLeads.Count == 1 ? "" : "s")} from {result.FileName}", now, user);
+                    await _db.SaveChangesAsync();
+                }
+                catch
+                {
+                    _files.Delete(storedName);
+                    throw;
+                }
             }
             return WsResult<LeadImportResultDto>.Ok(result);
         }
@@ -311,19 +355,21 @@ namespace TeamTrack.Marketing.Services
 
         /// <summary>A lead an undo may delete: still in the queue, still "New", with nothing logged on it except its import entry.</summary>
         private IQueryable<MkLead> Untouched(Guid importId)
-            => _db.Leads.Where(l => l.ImportId == importId && l.OwnerUserId == null && l.Stage == "New"
+            => _db.Leads.Where(l => l.ImportId == importId && l.OwnerUserId == null && l.Stage == "New" && l.ArchivedAt == null && l.DndAt == null
                 && !_db.History.Any(h => h.LeadId == l.Id && h.Kind != "Captured"));
 
-        public async Task<WsResult<List<ImportHistoryDto>>> ImportsAsync(CurrentUser user)
+        /// <summary>Uploaded files. archived=false (default): the active ones; archived=true: the archived ones (Archive tab).</summary>
+        public async Task<WsResult<List<ImportHistoryDto>>> ImportsAsync(CurrentUser user, bool archived = false)
         {
-            var imports = await _db.Imports.AsNoTracking().OrderByDescending(i => i.UploadedAt).Take(MaxImportHistory).ToListAsync();
+            var imports = await _db.Imports.AsNoTracking().Where(i => (i.UndoneAt != null) == archived)
+                .OrderByDescending(i => archived ? i.UndoneAt : i.UploadedAt).Take(MaxImportHistory).ToListAsync();
             var ids = imports.Select(i => i.Id).ToList();
             var remaining = ids.Count == 0 ? [] : (await _db.Leads.AsNoTracking()
                 .Where(l => l.ImportId != null && ids.Contains(l.ImportId.Value))
                 .GroupBy(l => l.ImportId!.Value).Select(g => new { Id = g.Key, Count = g.Count() }).ToListAsync())
                 .ToDictionary(x => x.Id, x => x.Count);
-            var undoable = ids.Count == 0 ? [] : (await _db.Leads.AsNoTracking()
-                .Where(l => l.ImportId != null && ids.Contains(l.ImportId.Value) && l.OwnerUserId == null && l.Stage == "New"
+            var archivable = ids.Count == 0 ? [] : (await _db.Leads.AsNoTracking()
+                .Where(l => l.ImportId != null && ids.Contains(l.ImportId.Value) && l.OwnerUserId == null && l.Stage == "New" && l.ArchivedAt == null && l.DndAt == null
                     && !_db.History.Any(h => h.LeadId == l.Id && h.Kind != "Captured"))
                 .GroupBy(l => l.ImportId!.Value).Select(g => new { Id = g.Key, Count = g.Count() }).ToListAsync())
                 .ToDictionary(x => x.Id, x => x.Count);
@@ -332,80 +378,317 @@ namespace TeamTrack.Marketing.Services
             string? Name(int? id) => id != null && names.TryGetValue(id.Value, out var n) ? n : null;
             return WsResult<List<ImportHistoryDto>>.Ok(imports.Select(i =>
             {
-                var canUndo = i.UndoneAt == null && undoable.GetValueOrDefault(i.Id) > 0;
+                var canArchive = i.UndoneAt == null && archivable.GetValueOrDefault(i.Id) > 0;
                 return new ImportHistoryDto
                 {
                     Id = i.Id, FileName = i.FileName, SizeBytes = i.SizeBytes, UploadedByName = Name(i.UploadedByUserId), UploadedAt = Utc(i.UploadedAt),
                     TotalRows = i.TotalRows, Imported = i.Imported, Skipped = i.Skipped, Duplicates = i.Duplicates,
-                    Remaining = remaining.GetValueOrDefault(i.Id), Undoable = undoable.GetValueOrDefault(i.Id),
-                    Undone = i.UndoneAt != null, UndoneAt = Utc(i.UndoneAt), UndoneByName = Name(i.UndoneByUserId), CanUndo = canUndo,
+                    Remaining = remaining.GetValueOrDefault(i.Id), Archivable = archivable.GetValueOrDefault(i.Id),
+                    Archived = i.UndoneAt != null, ArchivedAt = Utc(i.UndoneAt), ArchivedByName = Name(i.UndoneByUserId), CanArchive = canArchive,
+                    HasFile = !string.IsNullOrEmpty(i.StoragePath),
                 };
             }).ToList());
         }
 
-        public async Task<WsResult<UndoImportResultDto>> UndoImportAsync(CurrentUser user, Guid importId)
+        /// <summary>Archives an uploaded file: its untouched leads are archived (nothing is deleted) and the file moves to the Archive tab.</summary>
+        public async Task<WsResult<ArchiveImportResultDto>> ArchiveImportAsync(CurrentUser user, Guid importId)
         {
             var import = await _db.Imports.FirstOrDefaultAsync(i => i.Id == importId);
-            if (import == null) return WsResult<UndoImportResultDto>.Fail(404, "Upload not found.");
-            if (import.UndoneAt != null) return WsResult<UndoImportResultDto>.Fail(409, "This upload has already been undone.");
+            if (import == null) return WsResult<ArchiveImportResultDto>.Fail(404, "Upload not found.");
+            if (import.UndoneAt != null) return WsResult<ArchiveImportResultDto>.Fail(409, "This upload is already archived.");
 
             var now = Now;
             await using var tx = await _db.Database.BeginTransactionAsync();
             var ids = await Untouched(importId).Select(l => l.Id).ToListAsync();
             if (ids.Count == 0)
-                return WsResult<UndoImportResultDto>.Fail(409, "Nothing can be undone: every lead from this upload has already been worked on or removed.");
+                return WsResult<ArchiveImportResultDto>.Fail(409, "Nothing can be archived: every lead from this upload has already been worked on or archived.");
 
-            await _db.History.Where(h => ids.Contains(h.LeadId)).ExecuteDeleteAsync();
-            // re-check the conditions in the DELETE itself so a lead picked up a moment ago is never removed
-            var removed = await _db.Leads.Where(l => ids.Contains(l.Id) && l.OwnerUserId == null && l.Stage == "New").ExecuteDeleteAsync();
-            var kept = await _db.Leads.CountAsync(l => l.ImportId == importId);
+            // re-check the conditions in the UPDATE itself so a lead picked up a moment ago is never archived
+            var archived = await _db.Leads
+                .Where(l => ids.Contains(l.Id) && l.OwnerUserId == null && l.Stage == "New" && l.ArchivedAt == null && l.DndAt == null)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(l => l.ArchivedAt, (DateTime?)now)
+                    .SetProperty(l => l.ArchivedByUserId, (int?)user.Id)
+                    .SetProperty(l => l.UpdatedAt, now));
+            var kept = await _db.Leads.CountAsync(l => l.ImportId == importId && l.ArchivedAt == null);
 
-            import.UndoneAt = now;
+            import.UndoneAt = now; // the file's archived-at: the same moment as its leads', which restore relies on
             import.UndoneByUserId = user.Id;
-            AddActivity($"{user.Name} undid the upload {import.FileName} ({removed} lead{(removed == 1 ? "" : "s")} removed)", now, user);
+            AddActivity($"{user.Name} archived the upload {import.FileName} ({archived} lead{(archived == 1 ? "" : "s")} archived)", now, user);
             await _db.SaveChangesAsync();
             await tx.CommitAsync();
 
-            return WsResult<UndoImportResultDto>.Ok(new UndoImportResultDto { ImportId = importId, FileName = import.FileName, Removed = removed, Kept = kept },
-                kept == 0 ? "Upload undone." : $"Upload undone. {kept} lead{(kept == 1 ? " was" : "s were")} kept because work has already started on {(kept == 1 ? "it" : "them")}.");
+            return WsResult<ArchiveImportResultDto>.Ok(new ArchiveImportResultDto { ImportId = importId, FileName = import.FileName, Archived = archived, Kept = kept },
+                kept == 0 ? "File archived." : $"File archived. {kept} lead{(kept == 1 ? " was" : "s were")} left in place because work has already started on {(kept == 1 ? "it" : "them")}.");
         }
 
-        public async Task<WsResult<LeadSummaryDto>> RemoveFromQueueAsync(CurrentUser user, Guid id)
+        /// <summary>Brings an archived file back, together with the leads that were archived with it.</summary>
+        public async Task<WsResult<ArchiveImportResultDto>> RestoreImportAsync(CurrentUser user, Guid importId)
+        {
+            var import = await _db.Imports.FirstOrDefaultAsync(i => i.Id == importId);
+            if (import == null) return WsResult<ArchiveImportResultDto>.Fail(404, "Upload not found.");
+            if (import.UndoneAt == null) return WsResult<ArchiveImportResultDto>.Fail(409, "This upload is not archived.");
+
+            var now = Now;
+            var archivedAt = import.UndoneAt;
+            await using var tx = await _db.Database.BeginTransactionAsync();
+            // only the leads archived together with the file (same moment); a lead archived by hand earlier stays archived
+            var restored = await _db.Leads
+                .Where(l => l.ImportId == importId && l.ArchivedAt == archivedAt && l.OwnerUserId == null)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(l => l.ArchivedAt, (DateTime?)null)
+                    .SetProperty(l => l.ArchivedByUserId, (int?)null)
+                    .SetProperty(l => l.UpdatedAt, now));
+            import.UndoneAt = null;
+            import.UndoneByUserId = null;
+            AddActivity($"{user.Name} restored the upload {import.FileName} ({restored} lead{(restored == 1 ? "" : "s")} back in the queue)", now, user);
+            await _db.SaveChangesAsync();
+            await tx.CommitAsync();
+
+            return WsResult<ArchiveImportResultDto>.Ok(new ArchiveImportResultDto { ImportId = importId, FileName = import.FileName, Restored = restored },
+                "File restored to the work queue.");
+        }
+
+        /// <summary>The original Excel file of an upload. Available for any upload (also an undone one) that has a stored copy.</summary>
+        public async Task<WsResult<AttachmentFile>> GetImportFileAsync(CurrentUser user, Guid importId)
+        {
+            var import = await _db.Imports.AsNoTracking().FirstOrDefaultAsync(i => i.Id == importId);
+            if (import == null) return WsResult<AttachmentFile>.Fail(404, "Upload not found.");
+            if (string.IsNullOrEmpty(import.StoragePath))
+                return WsResult<AttachmentFile>.Fail(404, "The original file was not kept for this upload.");
+
+            var stream = _files.Open(import.StoragePath);
+            if (stream == null)
+            {
+                _logger.LogError("Import {ImportId} is in the database but its file {Name} is missing.", import.Id, import.StoragePath);
+                return WsResult<AttachmentFile>.Fail(404, "The file is no longer available.");
+            }
+            var contentType = AllowedExtensions.GetValueOrDefault(Path.GetExtension(import.FileName), "application/octet-stream");
+            return WsResult<AttachmentFile>.Ok(new AttachmentFile { Content = stream, ContentType = contentType, FileName = import.FileName });
+        }
+
+        /// <summary>Archives (soft-deletes) a lead waiting in the queue. Nothing is deleted; Restore brings it back.</summary>
+        public async Task<WsResult<LeadSummaryDto>> ArchiveAsync(CurrentUser user, Guid id)
         {
             var lead = await _db.Leads.AsNoTracking().FirstOrDefaultAsync(l => l.Id == id);
             if (lead == null) return NotFound<LeadSummaryDto>();
+            if (lead.ArchivedAt != null) return WsResult<LeadSummaryDto>.Fail(409, "This lead is already archived.");
+            if (lead.DndAt != null) return WsResult<LeadSummaryDto>.Fail(409, "This lead is on the Do Not Disturb list.");
             if (lead.OwnerUserId != null || !MarketingValues.IsOpen(lead.Stage))
-                return WsResult<LeadSummaryDto>.Fail(409, "Only leads waiting in the work queue can be removed.");
+                return WsResult<LeadSummaryDto>.Fail(409, "Only leads waiting in the work queue can be archived.");
 
-            var summary = (await ToSummariesAsync([lead], user))[0];
-            // a returned lead can carry logged files; their stored copies go once the database delete is committed
-            var storedFiles = await (from a in _db.Attachments join h in _db.History on a.HistoryEntryId equals h.Id
-                                     where h.LeadId == id select a.StoragePath).ToListAsync();
-            await using var tx = await _db.Database.BeginTransactionAsync();
-            try
+            var now = Now;
+            // Claim with the queue's own conditions so a lead picked up a moment ago is never touched.
+            var archived = await _db.Leads
+                .Where(l => l.Id == id && l.OwnerUserId == null && l.Stage != MarketingValues.Closed && l.ArchivedAt == null && l.DndAt == null)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(l => l.ArchivedAt, (DateTime?)now)
+                    .SetProperty(l => l.ArchivedByUserId, (int?)user.Id)
+                    .SetProperty(l => l.UpdatedAt, now));
+            if (archived != 1) return WsResult<LeadSummaryDto>.Fail(409, "This lead has just been picked up by someone else.");
+
+            AddActivity($"{user.Name} archived {lead.Name}", now, user);
+            await _db.SaveChangesAsync();
+
+            var fresh = await _db.Leads.AsNoTracking().FirstAsync(l => l.Id == id);
+            return WsResult<LeadSummaryDto>.Ok((await ToSummariesAsync([fresh], user))[0], "Archived.");
+        }
+
+        public async Task<WsResult<LeadSummaryDto>> RestoreAsync(CurrentUser user, Guid id)
+        {
+            var lead = await _db.Leads.AsNoTracking().FirstOrDefaultAsync(l => l.Id == id);
+            if (lead == null) return NotFound<LeadSummaryDto>();
+            if (lead.ArchivedAt == null) return WsResult<LeadSummaryDto>.Fail(409, "This lead is not archived.");
+
+            var now = Now;
+            var restored = await _db.Leads.Where(l => l.Id == id && l.ArchivedAt != null)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(l => l.ArchivedAt, (DateTime?)null)
+                    .SetProperty(l => l.ArchivedByUserId, (int?)null)
+                    .SetProperty(l => l.UpdatedAt, now));
+            if (restored != 1) return WsResult<LeadSummaryDto>.Fail(409, "This lead is not archived.");
+
+            AddActivity($"{user.Name} restored {lead.Name} to the queue", now, user);
+            await _db.SaveChangesAsync();
+
+            var fresh = await _db.Leads.AsNoTracking().FirstAsync(l => l.Id == id);
+            return WsResult<LeadSummaryDto>.Ok((await ToSummariesAsync([fresh], user))[0], "Restored to the work queue.");
+        }
+
+        public async Task<WsResult<List<LeadSummaryDto>>> ArchivedAsync(CurrentUser user, string? search)
+        {
+            var q = _db.Leads.AsNoTracking().Where(l => l.ArchivedAt != null);
+            if (!string.IsNullOrWhiteSpace(search))
             {
-                // Claim the delete first (same conditions as the queue) so a lead picked up a moment ago is never touched.
-                // Dependents are deleted explicitly, in order, instead of relying on ON DELETE CASCADE of older tables.
-                var historyIds = _db.History.Where(h => h.LeadId == id).Select(h => h.Id);
-                await _db.Attachments.Where(a => historyIds.Contains(a.HistoryEntryId)).ExecuteDeleteAsync();
-                await _db.History.Where(h => h.LeadId == id).ExecuteDeleteAsync();
-                var removed = await _db.Leads.Where(l => l.Id == id && l.OwnerUserId == null && l.Stage != MarketingValues.Closed).ExecuteDeleteAsync();
-                if (removed != 1)
-                {
-                    await tx.RollbackAsync(); // puts the attachments and history back
-                    return WsResult<LeadSummaryDto>.Fail(409, "This lead has just been picked up by someone else.");
-                }
-                AddActivity($"{user.Name} removed {lead.Name} from the queue", Now, user);
+                var s = search.Trim().ToLower();
+                q = q.Where(l => l.Name.ToLower().Contains(s) || l.Company.ToLower().Contains(s)
+                    || l.Email.ToLower().Contains(s) || l.Title.ToLower().Contains(s));
+            }
+            var items = await ToSummariesAsync(await q.ToListAsync(), user);
+            return WsResult<List<LeadSummaryDto>>.Ok(items.OrderByDescending(i => i.ArchivedAt).ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase).ToList());
+        }
+
+        public async Task<WsResult<LeadSummaryDto>> SetQueueDateAsync(CurrentUser user, Guid id, string? date)
+        {
+            if (string.IsNullOrWhiteSpace(date) || !DateTime.TryParseExact(date.Trim(), "yyyy-MM-dd",
+                    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var day))
+                return WsResult<LeadSummaryDto>.Fail(400, "date must be in yyyy-MM-dd format, e.g. 2026-11-05.");
+
+            var lead = await _db.Leads.FirstOrDefaultAsync(l => l.Id == id);
+            if (lead == null) return NotFound<LeadSummaryDto>();
+            if (lead.OwnerUserId != null || !MarketingValues.IsOpen(lead.Stage) || lead.ArchivedAt != null || lead.DndAt != null)
+                return WsResult<LeadSummaryDto>.Fail(409, "Only leads waiting in the work queue can be edited.");
+
+            var now = Now;
+            if (day.Date > now.Date) return WsResult<LeadSummaryDto>.Fail(400, "The date cannot be in the future.");
+
+            var old = lead.CreatedAt;
+            if (old.Date != day.Date)
+            {
+                lead.CreatedAt = day.Date + old.TimeOfDay; // keep the time of day, change only the date
+                lead.UpdatedAt = now;
+                AddActivity($"{user.Name} changed the date of {lead.Name} from {old:yyyy-MM-dd} to {day:yyyy-MM-dd}", now, user);
                 await _db.SaveChangesAsync();
-                await tx.CommitAsync();
             }
-            catch (Exception ex)
+            var summary = (await ToSummariesAsync([lead], user))[0];
+            return WsResult<LeadSummaryDto>.Ok(summary, "Date updated.");
+        }
+
+        // ---------- manual lead ----------
+
+        private static readonly System.Text.RegularExpressions.Regex EmailShape = new(@"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$");
+
+        /// <summary>Adds one lead typed in by hand. Same fields, rules and defaults as a row of the Excel import.</summary>
+        public async Task<WsResult<LeadSummaryDto>> CreateLeadAsync(CurrentUser user, ManualLeadInput input)
+        {
+            var name = CleanCell(input.ContactName);
+            var org = CleanCell(input.Organization);
+            var title = CleanCell(input.Title);
+            var orgPhone = CleanCell(input.OrgPhone);
+            var phone = CleanCell(input.ContactNumber);
+            var linkedIn = CleanCell(input.LinkedInUrl);
+            var email = CleanCell(input.Email);
+            var orgEmail = CleanCell(input.OrgEmail);
+
+            var problem =
+                name.Length == 0 ? "Contact Name is required."
+                : org.Length == 0 ? "Organization is required."
+                : name.Length > 200 ? "Contact Name is too long (max 200 characters)."
+                : org.Length > 200 ? "Organization is too long (max 200 characters)."
+                : title.Length > 200 ? "Title / Role is too long (max 200 characters)."
+                : orgPhone.Length > 60 || phone.Length > 60 ? "A phone number is too long (max 60 characters)."
+                : linkedIn.Length > 500 ? "The LinkedIn URL is too long (max 500 characters)."
+                : email.Length > 0 && (email.Length > 320 || !EmailShape.IsMatch(email)) ? "Email is not a valid email address."
+                : orgEmail.Length > 0 && (orgEmail.Length > 320 || !EmailShape.IsMatch(orgEmail)) ? "Org Email is not a valid email address."
+                : null;
+            if (problem != null) return WsResult<LeadSummaryDto>.Fail(400, problem);
+
+            var shownLinkedIn = IsOrgLinkedIn(linkedIn) ? "" : linkedIn; // a company page is not the person's profile (same as the import)
+
+            // the same person is never created twice (same keys as the import), also not when archived or on the DND list
+            var keys = ImportKeys(name, org, email, shownLinkedIn).ToList();
+            var existing = await _db.Leads.AsNoTracking()
+                .Select(l => new { l.Name, l.Company, l.Email, l.PossibleEmail, l.LinkedInUrl, l.ArchivedAt, l.DndAt }).ToListAsync();
+            var dup = existing.FirstOrDefault(e => ImportKeys(e.Name, e.Company, e.PossibleEmail ?? e.Email, e.LinkedInUrl).Any(keys.Contains));
+            if (dup != null)
+                return WsResult<LeadSummaryDto>.Fail(409, $"{name} is already in the system"
+                    + (dup.DndAt != null ? " (on the Do Not Disturb list)." : dup.ArchivedAt != null ? " (archived)." : "."));
+
+            var now = Now;
+            // the typed values, under the Excel header names, so the lead detail shows them like an imported row
+            string[] names = [.. ImportHeaders, "Contact Number"];
+            string[] row = [org, name, title, orgPhone, linkedIn, email, orgEmail, phone];
+            var lead = new MkLead
             {
-                _logger.LogError(ex, "Removing lead {LeadId} from the queue failed.", id);
-                throw;
+                Id = Guid.NewGuid(), Name = name, Title = title, Company = org,
+                Email = email.Length > 0 ? email : orgEmail,
+                OrgPhone = NullIfEmpty(orgPhone), Phone = NullIfEmpty(phone), LinkedInUrl = NullIfEmpty(shownLinkedIn),
+                PossibleEmail = NullIfEmpty(email), OrgEmail = NullIfEmpty(orgEmail), AdditionalData = BuildAdditionalData(names, row),
+                Channel = "Manual entry", Campaign = "Manual entry", Interest = "Not sure yet",
+                Score = ImportScore, Stage = "New", Consent = false, CreatedAt = now, UpdatedAt = now,
+            };
+            lead.History.Add(new MkLeadHistoryEntry
+            {
+                Id = Guid.NewGuid(), Kind = "Captured", OccurredAt = now, CreatedAt = now, CreatedByUserId = user.Id,
+                Text = $"Added manually by {user.Name}.",
+            });
+            _db.Leads.Add(lead);
+            AddActivity($"{user.Name} added the lead {lead.Name}", now, user);
+            await _db.SaveChangesAsync();
+
+            return WsResult<LeadSummaryDto>.Ok((await ToSummariesAsync([lead], user))[0], "Lead added to the work queue.");
+        }
+
+        // ---------- Do Not Disturb ----------
+
+        public const int MaxDndReason = 500;
+
+        /// <summary>Moves a lead to the Do Not Disturb list (it asked not to be contacted or unsubscribed). It is never emailed again.</summary>
+        public async Task<WsResult<LeadSummaryDto>> SetDoNotDisturbAsync(CurrentUser user, Guid id, string? reason)
+        {
+            reason = Clean(reason);
+            if (reason != null && reason.Length > MaxDndReason) return WsResult<LeadSummaryDto>.Fail(400, $"The reason is too long (max {MaxDndReason} characters).");
+
+            var lead = await _db.Leads.AsNoTracking().FirstOrDefaultAsync(l => l.Id == id);
+            if (lead == null) return NotFound<LeadSummaryDto>();
+            if (lead.DndAt != null) return WsResult<LeadSummaryDto>.Fail(409, "This lead is already on the Do Not Disturb list.");
+            if (lead.ArchivedAt != null) return WsResult<LeadSummaryDto>.Fail(409, "This lead is archived. Restore it first.");
+            if (lead.OwnerUserId != null && lead.OwnerUserId != user.Id)
+                return WsResult<LeadSummaryDto>.Fail(409, "This lead is on someone else's work bench.");
+
+            var now = Now;
+            var changed = await _db.Leads
+                .Where(l => l.Id == id && l.DndAt == null && l.ArchivedAt == null && (l.OwnerUserId == null || l.OwnerUserId == user.Id))
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(l => l.DndAt, (DateTime?)now)
+                    .SetProperty(l => l.DndByUserId, (int?)user.Id)
+                    .SetProperty(l => l.DndReason, reason)
+                    .SetProperty(l => l.UpdatedAt, now));
+            if (changed != 1) return WsResult<LeadSummaryDto>.Fail(409, "This lead has just been changed by someone else.");
+
+            AddEntry(id, "Do not disturb", now, user, text: reason ?? "Moved to the Do Not Disturb list.");
+            AddActivity($"{user.Name} moved {lead.Name} to Do Not Disturb", now, user);
+            await _db.SaveChangesAsync();
+
+            var fresh = await _db.Leads.AsNoTracking().FirstAsync(l => l.Id == id);
+            return WsResult<LeadSummaryDto>.Ok((await ToSummariesAsync([fresh], user))[0], "Moved to the Do Not Disturb list.");
+        }
+
+        /// <summary>Takes a lead off the Do Not Disturb list again (back to where it was: the queue, or its owner's bench).</summary>
+        public async Task<WsResult<LeadSummaryDto>> RemoveDoNotDisturbAsync(CurrentUser user, Guid id)
+        {
+            var lead = await _db.Leads.AsNoTracking().FirstOrDefaultAsync(l => l.Id == id);
+            if (lead == null) return NotFound<LeadSummaryDto>();
+            if (lead.DndAt == null) return WsResult<LeadSummaryDto>.Fail(409, "This lead is not on the Do Not Disturb list.");
+
+            var now = Now;
+            var changed = await _db.Leads.Where(l => l.Id == id && l.DndAt != null)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(l => l.DndAt, (DateTime?)null)
+                    .SetProperty(l => l.DndByUserId, (int?)null)
+                    .SetProperty(l => l.DndReason, (string?)null)
+                    .SetProperty(l => l.UpdatedAt, now));
+            if (changed != 1) return WsResult<LeadSummaryDto>.Fail(409, "This lead is not on the Do Not Disturb list.");
+
+            AddEntry(id, "DND removed", now, user, text: "Removed from the Do Not Disturb list.");
+            AddActivity($"{user.Name} removed {lead.Name} from Do Not Disturb", now, user);
+            await _db.SaveChangesAsync();
+
+            var fresh = await _db.Leads.AsNoTracking().FirstAsync(l => l.Id == id);
+            return WsResult<LeadSummaryDto>.Ok((await ToSummariesAsync([fresh], user))[0], "Removed from the Do Not Disturb list.");
+        }
+
+        public async Task<WsResult<List<LeadSummaryDto>>> DoNotDisturbListAsync(CurrentUser user, string? search)
+        {
+            var q = _db.Leads.AsNoTracking().Where(l => l.DndAt != null);
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var s = search.Trim().ToLower();
+                q = q.Where(l => l.Name.ToLower().Contains(s) || l.Company.ToLower().Contains(s) || l.Email.ToLower().Contains(s)
+                    || (l.PossibleEmail != null && l.PossibleEmail.ToLower().Contains(s)) || (l.OrgEmail != null && l.OrgEmail.ToLower().Contains(s)));
             }
-            foreach (var name in storedFiles) _files.Delete(name);
-            return WsResult<LeadSummaryDto>.Ok(summary, "Removed from the queue.");
+            var items = await ToSummariesAsync(await q.ToListAsync(), user);
+            return WsResult<List<LeadSummaryDto>>.Ok(items.OrderByDescending(i => i.DndAt).ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase).ToList());
         }
 
         /// <summary>Original header text per column; a blank header becomes "Column N" so no value is left without a name.</summary>
@@ -477,7 +760,7 @@ namespace TeamTrack.Marketing.Services
             if (mode is not ("open" or "closed" or "all"))
                 return WsResult<List<LeadSummaryDto>>.Fail(400, "status must be open, closed or all.");
 
-            var q = _db.Leads.AsNoTracking().Where(l => l.OwnerUserId == user.Id);
+            var q = _db.Leads.AsNoTracking().Where(l => l.OwnerUserId == user.Id && l.DndAt == null);
             if (mode == "open") q = q.Where(l => l.Stage != MarketingValues.Closed);
             else if (mode == "closed") q = q.Where(l => l.Stage == MarketingValues.Closed);
 
@@ -485,12 +768,13 @@ namespace TeamTrack.Marketing.Services
             return WsResult<List<LeadSummaryDto>>.Ok(items.OrderByDescending(i => i.PickedUpAt ?? i.CreatedAt).ToList());
         }
 
-        public async Task<WsResult<LeadDetailDto>> GetAsync(CurrentUser user, Guid id)
+        public async Task<WsResult<LeadDetailDto>> GetAsync(CurrentUser user, Guid id, int? historyLimit = null)
         {
+            if (historyLimit is < 1 or > 100) return WsResult<LeadDetailDto>.Fail(400, "historyLimit must be between 1 and 100.");
             var lead = await _db.Leads.AsNoTracking().FirstOrDefaultAsync(l => l.Id == id);
             if (lead == null) return NotFound<LeadDetailDto>();
             if (!CanSee(lead, user)) return WsResult<LeadDetailDto>.Fail(403, "You do not have access to this lead.");
-            return WsResult<LeadDetailDto>.Ok(await ToDetailAsync(lead, user));
+            return WsResult<LeadDetailDto>.Ok(await ToDetailAsync(lead, user, historyLimit));
         }
 
         // ---------- commands ----------
@@ -500,13 +784,15 @@ namespace TeamTrack.Marketing.Services
             var lead = await _db.Leads.AsNoTracking().FirstOrDefaultAsync(l => l.Id == id);
             if (lead == null) return NotFound<LeadDetailDto>();
             if (lead.OwnerUserId == user.Id) return WsResult<LeadDetailDto>.Fail(409, "This lead is already on your work bench.");
+            if (lead.ArchivedAt != null) return WsResult<LeadDetailDto>.Fail(409, "This lead is archived. Restore it first.");
+            if (lead.DndAt != null) return WsResult<LeadDetailDto>.Fail(409, "This lead is on the Do Not Disturb list and cannot be picked up.");
             if (lead.OwnerUserId != null || !MarketingValues.IsOpen(lead.Stage)) return AlreadyTaken();
 
             var now = Now;
             await using var tx = await _db.Database.BeginTransactionAsync();
             // Claim atomically (UPDATE ... WHERE owner IS NULL) so two people can never both pick the same lead up.
             var claimed = await _db.Leads
-                .Where(l => l.Id == id && l.OwnerUserId == null && l.Stage != MarketingValues.Closed)
+                .Where(l => l.Id == id && l.OwnerUserId == null && l.Stage != MarketingValues.Closed && l.ArchivedAt == null && l.DndAt == null)
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(l => l.OwnerUserId, (int?)user.Id)
                     .SetProperty(l => l.PickedUpAt, (DateTime?)now)
@@ -609,6 +895,8 @@ namespace TeamTrack.Marketing.Services
             var kind = input.Kind?.Trim();
             if (kind == null || !MarketingValues.LoggableKinds.Contains(kind))
                 return Bad($"Kind must be one of: {string.Join(", ", MarketingValues.LoggableKinds)}.");
+            if (kind == "Email sent" && lead!.DndAt != null)
+                return WsResult<LeadDetailDto>.Fail(409, "This lead is on the Do Not Disturb list and must not be emailed. Remove it from the list first if that is a mistake.");
 
             var occurredAt = now;
             if (!string.IsNullOrWhiteSpace(input.OccurredAt))
@@ -665,6 +953,9 @@ namespace TeamTrack.Marketing.Services
                     "Email sent" => $"Email to {lead.Name}: {subject}",
                     "Reply received" => $"Reply from {lead.Name}",
                     "Call" => $"Call with {lead.Name}",
+                    "WhatsApp" => $"WhatsApp with {lead.Name}",
+                    "LinkedIn" => $"LinkedIn with {lead.Name}",
+                    "Other" => $"Contact with {lead.Name}",
                     _ => $"Note on {lead.Name}",
                 }, now, user);
                 await _db.SaveChangesAsync();
@@ -702,7 +993,7 @@ namespace TeamTrack.Marketing.Services
         // ---------- helpers ----------
 
         private static bool CanSee(MkLead lead, CurrentUser user)
-            => lead.OwnerUserId == user.Id || (lead.OwnerUserId == null && MarketingValues.IsOpen(lead.Stage));
+            => lead.OwnerUserId == user.Id || (lead.OwnerUserId == null && MarketingValues.IsOpen(lead.Stage)) || lead.DndAt != null; // the DND list is team-wide
 
         private static WsResult<T> NotFound<T>() => WsResult<T>.Fail(404, "Lead not found.");
         private static WsResult<LeadDetailDto> AlreadyTaken() => WsResult<LeadDetailDto>.Fail(409, "This lead has already been picked up by someone else.");
@@ -825,7 +1116,9 @@ namespace TeamTrack.Marketing.Services
                     .Select(g => new LeadStats(g.Key, g.Max(x => x.OccurredAt), g.Count(x => x.Kind == "Email sent")))
                     .ToListAsync();
             var stats = statRows.ToDictionary(x => x.LeadId);
-            var names = await NamesAsync(leads.Where(l => l.OwnerUserId != null).Select(l => l.OwnerUserId!.Value));
+            var names = await NamesAsync(leads.Where(l => l.OwnerUserId != null).Select(l => l.OwnerUserId!.Value)
+                .Concat(leads.Where(l => l.ArchivedByUserId != null).Select(l => l.ArchivedByUserId!.Value))
+                .Concat(leads.Where(l => l.DndByUserId != null).Select(l => l.DndByUserId!.Value)));
 
             return leads.Select(l =>
             {
@@ -843,11 +1136,53 @@ namespace TeamTrack.Marketing.Services
             dto.OwnerUserId = l.OwnerUserId?.ToString();
             dto.OwnerName = l.OwnerUserId != null && names.TryGetValue(l.OwnerUserId.Value, out var n) ? n : null;
             dto.IsMine = l.OwnerUserId == user.Id;
+            dto.IsDoNotDisturb = l.DndAt != null; dto.DndAt = Utc(l.DndAt); dto.DndReason = l.DndReason;
+            dto.DndByName = l.DndByUserId != null && names.TryGetValue(l.DndByUserId.Value, out var db) ? db : null;
+            dto.ArchivedAt = Utc(l.ArchivedAt);
+            dto.ArchivedByName = l.ArchivedByUserId != null && names.TryGetValue(l.ArchivedByUserId.Value, out var ab) ? ab : null;
             dto.CreatedAt = Utc(l.CreatedAt); dto.PickedUpAt = Utc(l.PickedUpAt); dto.LastContactAt = Utc(lastContact); dto.EmailsSent = emails;
             return dto;
         }
 
-        private async Task<LeadDetailDto> ToDetailAsync(MkLead lead, CurrentUser user)
+        public async Task<WsResult<HistoryPageDto>> HistoryAsync(CurrentUser user, Guid id, int skip, int take, string? kinds)
+        {
+            if (skip < 0) return WsResult<HistoryPageDto>.Fail(400, "skip cannot be negative.");
+            if (take < 1 || take > 100) return WsResult<HistoryPageDto>.Fail(400, "take must be between 1 and 100.");
+            var wanted = (kinds ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToArray();
+            var badKind = wanted.FirstOrDefault(k => !MarketingValues.HistoryKinds.Contains(k));
+            if (badKind != null) return WsResult<HistoryPageDto>.Fail(400, $"Unknown kind '{badKind}'. Kinds: {string.Join(", ", MarketingValues.HistoryKinds)}.");
+
+            var lead = await _db.Leads.AsNoTracking().FirstOrDefaultAsync(l => l.Id == id);
+            if (lead == null) return NotFound<HistoryPageDto>();
+            if (!CanSee(lead, user)) return WsResult<HistoryPageDto>.Fail(403, "You do not have access to this lead.");
+
+            var q = _db.History.AsNoTracking().Include(h => h.Attachments).Where(h => h.LeadId == id);
+            if (wanted.Length > 0) q = q.Where(h => wanted.Contains(h.Kind));
+            var entries = (await q.ToListAsync()).OrderByDescending(h => h.OccurredAt).ThenByDescending(h => h.CreatedAt).ToList();
+
+            var page = entries.Skip(skip).Take(take).ToList();
+            var names = await NamesAsync(page.Where(e => e.CreatedByUserId != null).Select(e => e.CreatedByUserId!.Value));
+            return WsResult<HistoryPageDto>.Ok(new HistoryPageDto
+            {
+                Total = entries.Count,
+                Skip = skip,
+                HasMore = skip + page.Count < entries.Count,
+                Items = page.Select(e => ToHistoryDto(e, names)).ToList(),
+            });
+        }
+
+        private static HistoryEntryDto ToHistoryDto(MkLeadHistoryEntry e, Dictionary<int, string> names) => new()
+        {
+            Id = e.Id, Kind = e.Kind, OccurredAt = Utc(e.OccurredAt), Subject = e.Subject, Body = e.Body, Text = e.Text,
+            CreatedByName = e.CreatedByUserId != null && names.TryGetValue(e.CreatedByUserId.Value, out var n) ? n : null,
+            Attachments = e.Attachments.OrderBy(a => a.CreatedAt).ThenBy(a => a.FileName).Select(a => new AttachmentDto
+            {
+                Id = a.Id, FileName = a.FileName, ContentType = a.ContentType, Size = a.SizeBytes,
+                SignedBy = a.SignedBy, SignedAt = Utc(a.SignedAt),
+            }).ToList(),
+        };
+
+        private async Task<LeadDetailDto> ToDetailAsync(MkLead lead, CurrentUser user, int? historyLimit = null)
         {
             var entries = await _db.History.AsNoTracking().Include(h => h.Attachments)
                 .Where(h => h.LeadId == lead.Id).ToListAsync();
@@ -855,20 +1190,16 @@ namespace TeamTrack.Marketing.Services
 
             var contact = entries.Where(e => ContactKinds.Contains(e.Kind)).ToList();
             var names = await NamesAsync(entries.Where(e => e.CreatedByUserId != null).Select(e => e.CreatedByUserId!.Value)
-                .Concat(lead.OwnerUserId is int owner ? [owner] : []));
+                .Concat(lead.OwnerUserId is int owner ? [owner] : [])
+                .Concat(lead.ArchivedByUserId is int archivedBy ? [archivedBy] : [])
+                .Concat(lead.DndByUserId is int dndBy ? [dndBy] : []));
 
             var dto = Fill(new LeadDetailDto(), lead, user, names, contact.Count == 0 ? null : contact.Max(e => e.OccurredAt), entries.Count(e => e.Kind == "Email sent"));
             dto.ImportedFields = ParseAdditionalData(lead.AdditionalData);
-            dto.History = entries.Select(e => new HistoryEntryDto
-            {
-                Id = e.Id, Kind = e.Kind, OccurredAt = Utc(e.OccurredAt), Subject = e.Subject, Body = e.Body, Text = e.Text,
-                CreatedByName = e.CreatedByUserId != null && names.TryGetValue(e.CreatedByUserId.Value, out var n) ? n : null,
-                Attachments = e.Attachments.OrderBy(a => a.CreatedAt).ThenBy(a => a.FileName).Select(a => new AttachmentDto
-                {
-                    Id = a.Id, FileName = a.FileName, ContentType = a.ContentType, Size = a.SizeBytes,
-                    SignedBy = a.SignedBy, SignedAt = Utc(a.SignedAt),
-                }).ToList(),
-            }).ToList();
+            dto.HistoryTotal = entries.Count;
+            var shown = historyLimit is int limit ? entries.Take(limit).ToList() : entries;
+            dto.HasMoreHistory = shown.Count < entries.Count;
+            dto.History = shown.Select(e => ToHistoryDto(e, names)).ToList();
             return dto;
         }
     }

@@ -42,6 +42,13 @@ namespace TeamTrack.Marketing.Data
             ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS org_email text;
             ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS additional_data text;
             ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS import_id uuid;
+            ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS archived_at timestamp with time zone;
+            ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS archived_by_user_id integer;
+            CREATE INDEX IF NOT EXISTS ""IX_mk_leads_archived_at"" ON mk_leads (archived_at);
+            ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS dnd_at timestamp with time zone;
+            ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS dnd_by_user_id integer;
+            ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS dnd_reason text;
+            CREATE INDEX IF NOT EXISTS ""IX_mk_leads_dnd_at"" ON mk_leads (dnd_at);
             CREATE INDEX IF NOT EXISTS ""IX_mk_leads_import_id"" ON mk_leads (import_id);
             CREATE INDEX IF NOT EXISTS ""IX_mk_leads_owner_user_id"" ON mk_leads (owner_user_id);
             CREATE INDEX IF NOT EXISTS ""IX_mk_leads_stage"" ON mk_leads (stage);
@@ -92,6 +99,7 @@ namespace TeamTrack.Marketing.Data
                 CONSTRAINT ""PK_mk_lead_imports"" PRIMARY KEY (id),
                 CONSTRAINT ""FK_mk_lead_imports_users_uploaded_by"" FOREIGN KEY (uploaded_by_user_id) REFERENCES users (id) ON DELETE SET NULL
             );
+            ALTER TABLE mk_lead_imports ADD COLUMN IF NOT EXISTS storage_path text;
             CREATE INDEX IF NOT EXISTS ""IX_mk_lead_imports_uploaded_at"" ON mk_lead_imports (uploaded_at);
 
             CREATE TABLE IF NOT EXISTS mk_activity (

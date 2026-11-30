@@ -1,7 +1,10 @@
 using Microsoft.EntityFrameworkCore;
 using TeamTrack.DTOs;
+using TeamTrack.Middleware;
 using TeamTrack.Models;
 using TeamTrack.Repositories;
+using TeamTrack.Workspace.Data;
+using TeamTrack.Workspace.Services;
 
 namespace TeamTrack.Services
 {
@@ -16,6 +19,9 @@ namespace TeamTrack.Services
         private readonly IRepository<Module> _moduleRepo;
         private readonly IRepository<Client> _clientRepo;
         private readonly IRepository<ClientModule> _clientModuleRepo;
+        private readonly INotificationService? _notifications;
+        private readonly WorkspaceDbContext? _workspaceDb;
+        private readonly ILogger<ProjectService>? _logger;
 
         public ProjectService(
             IRepository<Project> projectRepo,
@@ -26,8 +32,15 @@ namespace TeamTrack.Services
             IRepository<Product> productRepo,
             IRepository<Module> moduleRepo,
             IRepository<Client> clientRepo,
-            IRepository<ClientModule> clientModuleRepo)
+            IRepository<ClientModule> clientModuleRepo,
+            // Optional: only registered when Features:Workspace is on.
+            INotificationService? notifications = null,
+            WorkspaceDbContext? workspaceDb = null,
+            ILogger<ProjectService>? logger = null)
         {
+            _notifications = notifications;
+            _workspaceDb = workspaceDb;
+            _logger = logger;
             _projectRepo = projectRepo;
             _workItemRepo = workItemRepo;
             _userRepo = userRepo;
@@ -223,7 +236,23 @@ namespace TeamTrack.Services
                 if (!userExists) validAssignedToUserId = null;
             }
 
-            // Determine prefix from Project or Product
+            // Resolve the project first: the one given, else the one behind the module / client module / product.
+            // Every item of a product therefore gets the same code prefix (the project's), whichever screen created it.
+            Product? requestProduct = null;
+            if (request.ProductId.HasValue && request.ProductId.Value > 0)
+                requestProduct = await _productRepo.Query().FirstOrDefaultAsync(p => p.Id == request.ProductId.Value);
+
+            int? resolvedProjectId = project?.Id;
+            if (!resolvedProjectId.HasValue)
+            {
+                if (linkedModule?.Product?.ProjectId.HasValue == true) resolvedProjectId = linkedModule.Product.ProjectId;
+                else if (linkedClientModule?.Client?.Product?.ProjectId.HasValue == true) resolvedProjectId = linkedClientModule.Client.Product.ProjectId;
+                else if (requestProduct?.ProjectId.HasValue == true) resolvedProjectId = requestProduct.ProjectId;
+            }
+            if (project == null && resolvedProjectId.HasValue)
+                project = await _projectRepo.Query().FirstOrDefaultAsync(p => p.Id == resolvedProjectId.Value);
+
+            // Prefix: the project's number; the product number only when no project can be found at all
             string prefix;
             if (project != null && !string.IsNullOrWhiteSpace(project.ProjectNumber))
             {
@@ -237,31 +266,26 @@ namespace TeamTrack.Services
             {
                 prefix = linkedClientModule.Client.Product.ProductNumber;
             }
-            else if (request.ProductId.HasValue && request.ProductId.Value > 0)
+            else if (!string.IsNullOrWhiteSpace(requestProduct?.ProductNumber))
             {
-                var prod = await _productRepo.Query().FirstOrDefaultAsync(p => p.Id == request.ProductId.Value);
-                prefix = !string.IsNullOrWhiteSpace(prod?.ProductNumber) ? prod.ProductNumber : "WRK";
+                prefix = requestProduct.ProductNumber;
             }
             else
             {
                 prefix = "WRK";
             }
 
-            int? resolvedProjectId = project?.Id;
-            if (!resolvedProjectId.HasValue)
-            {
-                if (linkedModule?.Product?.ProjectId.HasValue == true) resolvedProjectId = linkedModule.Product.ProjectId;
-                else if (linkedClientModule?.Client?.Product?.ProjectId.HasValue == true) resolvedProjectId = linkedClientModule.Client.Product.ProjectId;
-            }
-
             var isBug = request.WorkType != null && request.WorkType.ToLower() == "bug";
             var prefixPattern = isBug ? $"{prefix}-BUG-" : $"{prefix}-";
 
-            // Query existing work numbers globally across all projects starting with prefix
-            var existingNumbers = await _workItemRepo.Query()
-                .Where(w => w.WorkNumber.StartsWith(prefixPattern) || w.WorkNumber.StartsWith(prefix))
-                .Select(w => w.WorkNumber)
-                .ToListAsync();
+            // Existing numbers of exactly this series ("USE-231", or "USE-BUG-011" for bugs): the part after the prefix must be
+            // digits only, so another series that merely starts the same ("USE2-5", "USE-BUG-3" for tasks) never shifts the sequence.
+            var existingNumbers = (await _workItemRepo.Query()
+                    .Where(w => w.WorkNumber.StartsWith(prefixPattern))
+                    .Select(w => w.WorkNumber)
+                    .ToListAsync())
+                .Where(n => n.Length > prefixPattern.Length && n.Skip(prefixPattern.Length).All(char.IsDigit))
+                .ToList();
 
             var baseSeq = NextSequenceNumber(existingNumbers);
 
@@ -736,7 +760,9 @@ namespace TeamTrack.Services
                 DeveloperBillLock = w.DeveloperBillLock,
                 CreatedByUserId = w.CreatedByUserId,
                 RaisedBuild = w.RaisedBuild,
-                FixedBuild = w.FixedBuild
+                FixedBuild = w.FixedBuild,
+                FutureReleaseReason = w.FutureReleaseReason,
+                TargetRelease = w.TargetRelease
             };
 
             if (w.ParentId.HasValue)
@@ -781,10 +807,38 @@ namespace TeamTrack.Services
         private static readonly HashSet<string> ValidWorkItemStatuses = new(StringComparer.OrdinalIgnoreCase)
         {
             "assigned", "in_progress", "completed", "testing_in_progress", "bugs", "open", "fixed",
-            "reopen", "reopened", "testing_completed", "released",
+            "reopen", "reopened", "testing_completed", "released", FutureReleaseStatus,
             // Backwards compatibility for existing records
-            "pending", "future_release", "closed", "waiting_customer"
+            "pending", "closed", "waiting_customer"
         };
+
+        public const string FutureReleaseStatus = "future_release";
+
+        // Where an item parked in future_release may go when it is re-planned.
+        private static readonly HashSet<string> FutureReleaseExitStatuses = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "assigned", "in_progress", "open"
+        };
+
+        /// <summary>
+        /// future_release can be reached from any status except released/closed, and can only be left
+        /// for assigned, in_progress or open. Both statuses must already be normalized.
+        /// </summary>
+        public static void ValidateStatusTransition(string? oldStatus, string newStatus)
+        {
+            var from = oldStatus?.Trim().ToLower();
+
+            if (newStatus == FutureReleaseStatus)
+            {
+                if (from == "released" || from == "closed")
+                    throw new BadRequestException($"A {from} work item cannot be moved to future release.");
+            }
+            else if (from == FutureReleaseStatus && !FutureReleaseExitStatuses.Contains(newStatus))
+            {
+                throw new BadRequestException(
+                    "A work item moved to future release can only go back to assigned, in_progress or open.");
+            }
+        }
 
         /// <summary>
         /// Resolves the status to save on a WorkItem. Normalizes bug statuses and validates allowed values.
@@ -800,7 +854,7 @@ namespace TeamTrack.Services
                 return "open";
 
             if (!ValidWorkItemStatuses.Contains(normalized))
-                throw new Exception($"Invalid status '{requestedStatus}'. Allowed values: assigned, in_progress, completed, testing_in_progress, bugs, open, fixed, reopen, testing_completed, released.");
+                throw new Exception($"Invalid status '{requestedStatus}'. Allowed values: assigned, in_progress, completed, testing_in_progress, bugs, open, fixed, reopen, testing_completed, released, future_release.");
 
             return normalized;
         }
@@ -863,6 +917,11 @@ namespace TeamTrack.Services
             var userObj = byUserId > 0 ? await _userRepo.GetAsync(u => u.Id == byUserId) : null;
             var isPM = userObj?.UserType == "ProductManager" || userObj?.UserType == "Both";
 
+            // Validate the move before anything is changed. No build number is needed for future_release.
+            var targetStatus = ResolveWorkItemStatus(request.Status, workItem.WorkType.Equals("Bug", StringComparison.OrdinalIgnoreCase));
+            ValidateStatusTransition(workItem.Status, targetStatus);
+            var movingToFutureRelease = targetStatus == FutureReleaseStatus;
+
             // Enforce developer lock lock-out
             if (workItem.DeveloperBillLock && !isPM)
             {
@@ -897,6 +956,20 @@ namespace TeamTrack.Services
             var isBugItem = workItem.WorkType.Equals("Bug", StringComparison.OrdinalIgnoreCase);
             workItem.Status = ResolveWorkItemStatus(request.Status, isBugItem);
             workItem.UpdatedAt = DateTime.UtcNow;
+
+            // Reason / target release are only kept while the item sits in future_release.
+            string? futureReleaseNote = null;
+            if (movingToFutureRelease)
+            {
+                workItem.FutureReleaseReason = NullIfBlank(request.Reason);
+                workItem.TargetRelease = NullIfBlank(request.TargetRelease);
+                futureReleaseNote = BuildFutureReleaseNote(workItem.FutureReleaseReason, workItem.TargetRelease);
+            }
+            else
+            {
+                workItem.FutureReleaseReason = null;
+                workItem.TargetRelease = null;
+            }
 
             // Always save FixedBuild on the WorkItem itself for ALL work types
             if (!string.IsNullOrEmpty(request.FixedBuild))
@@ -966,20 +1039,25 @@ namespace TeamTrack.Services
             }
 
             // ── Activity log: StatusChanged ───────────────────────────────────
-            if (byUserId > 0 && oldStatus != request.Status)
+            // A move to future_release is always logged (even if re-saved with a new reason), with the reason as the note.
+            if (byUserId > 0 && (oldStatus != request.Status || movingToFutureRelease))
             {
                 var statusLog = new WorkItemActivityLog
                 {
                     WorkItemId = workItemId,
                     Action = "StatusChanged",
                     FromStatus = oldStatus,
-                    ToStatus = request.Status,
+                    ToStatus = movingToFutureRelease ? FutureReleaseStatus : request.Status,
                     ByUserId = byUserId,
+                    Note = futureReleaseNote,
                     Timestamp = DateTime.UtcNow
                 };
                 await _activityRepo.AddAsync(statusLog);
                 await _activityRepo.SaveAsync();
             }
+
+            if (movingToFutureRelease)
+                await NotifyMovedToFutureReleaseAsync(workItem, userObj, futureReleaseNote!);
             // ─────────────────────────────────────────────────────────────────
 
             // If it is a Bug, sync status with the corresponding Bug record
@@ -1003,6 +1081,53 @@ namespace TeamTrack.Services
                 .FirstOrDefaultAsync(w => w.Id == workItemId);
 
             return MapWorkItemToDto(updated!);
+        }
+
+        private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+        /// <summary>"Moved to future release", then the reason and target release when given.</summary>
+        public static string BuildFutureReleaseNote(string? reason, string? targetRelease)
+        {
+            var note = "Moved to future release";
+            if (!string.IsNullOrWhiteSpace(reason)) note += $": {reason.Trim()}";
+            if (!string.IsNullOrWhiteSpace(targetRelease)) note += $" (target release: {targetRelease.Trim()})";
+            return note;
+        }
+
+        /// <summary>
+        /// In-app notification (the workspace bell) to the assignee, the reporter and the project's creator, minus
+        /// whoever made the change. Only available when the Workspace feature is on. The status change is already
+        /// saved by now, so a notification failure is logged and never fails the request.
+        /// </summary>
+        private async Task NotifyMovedToFutureReleaseAsync(WorkItem workItem, User? actor, string note)
+        {
+            if (_notifications == null || _workspaceDb == null) return;
+            try
+            {
+                var recipients = new List<int>();
+                if (workItem.AssignedToUserId.HasValue) recipients.Add(workItem.AssignedToUserId.Value);
+                recipients.Add(workItem.CreatedByUserId);
+                if (workItem.ProjectId.HasValue)
+                {
+                    var projectLead = await _projectRepo.Query()
+                        .Where(p => p.Id == workItem.ProjectId.Value)
+                        .Select(p => (int?)p.CreatedByUserId)
+                        .FirstOrDefaultAsync();
+                    if (projectLead.HasValue) recipients.Add(projectLead.Value);
+                }
+                recipients = recipients.Where(id => id > 0 && id != actor?.Id).Distinct().ToList();
+                if (recipients.Count == 0) return;
+
+                var by = actor != null ? $" by {actor.Name}" : "";
+                _notifications.Queue(recipients, "work_item_future_release",
+                    $"{workItem.WorkNumber} \"{workItem.Title}\" was moved to future release{by}. {note}",
+                    null); // no deep link: the work item route lives in the frontend
+                await _workspaceDb.SaveChangesAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Could not send future-release notification for work item {WorkItemId}", workItem.Id);
+            }
         }
 
         public async Task<WorkItemResponseDto?> ReassignWorkItemAsync(int workItemId, ReassignWorkItemRequestDto request, int byUserId = 0)
@@ -1151,7 +1276,7 @@ namespace TeamTrack.Services
                 .Include(w => w.AssignedTo)
                 .Include(w => w.CreatedBy)
                 .Where(w => involvedWorkItemIds.Contains(w.Id) && w.AssignedToUserId != userId)
-                .OrderByDescending(w => w.UpdatedAt)
+                .OrderByDescending(w => w.CreatedAt).ThenByDescending(w => w.Id) // not UpdatedAt: editing an item must not move it to the top
                 .ToListAsync();
 
             var parentIds = items.Where(w => w.ParentId.HasValue).Select(w => w.ParentId!.Value).Distinct().ToList();

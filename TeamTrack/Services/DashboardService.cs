@@ -62,6 +62,7 @@ namespace TeamTrack.Services
                 Reopen = normalWorkItems.Count(w => w.Status == "reopen" || w.Status == "reopened"),
                 TestingCompleted = normalWorkItems.Count(w => w.Status == "testing_completed"),
                 Released = normalWorkItems.Count(w => w.Status == "released"),
+                FutureRelease = normalWorkItems.Count(w => w.Status == "future_release"),
                 Testing = normalWorkItems.Count(w => w.Status == "testing_in_progress" || w.Status == "testing"),
                 BugFound = normalWorkItems.Count(w => w.Status == "bugs" || w.Status == "bug_found"),
                 Closed = normalWorkItems.Count(w => w.Status == "closed" || w.Status == "released")
@@ -110,6 +111,7 @@ namespace TeamTrack.Services
                     Reopen = empWorkItems.Count(w => w.Status == "reopen" || w.Status == "reopened"),
                     TestingCompleted = empWorkItems.Count(w => w.Status == "testing_completed"),
                     Released = empWorkItems.Count(w => w.Status == "released"),
+                    FutureRelease = empWorkItems.Count(w => w.Status == "future_release"),
                     Testing = empWorkItems.Count(w => w.Status == "testing_in_progress" || w.Status == "testing"),
                     BugFound = empWorkItems.Count(w => w.Status == "bugs" || w.Status == "bug_found"),
                     Closed = empWorkItems.Count(w => w.Status == "closed" || w.Status == "released"),
@@ -442,7 +444,8 @@ namespace TeamTrack.Services
         private static readonly Dictionary<string, string> StatusLabelMap = new(StringComparer.OrdinalIgnoreCase)
         {
             // Labels match the UI (Work Items status dropdown / filter)
-            { "pending", "TO DO" },
+            // The UI has no "pending" option and shows these items as Assigned (the legacy filter map does too).
+            { "pending", "ASSIGNED" },
             { "assigned", "ASSIGNED" },
             { "reopened", "REOPEN" },
             { "reopen", "REOPEN" },

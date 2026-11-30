@@ -498,7 +498,7 @@ namespace TeamTrack.Services
 
         private static string MapStatus(string jiraStatus)
         {
-            if (string.IsNullOrWhiteSpace(jiraStatus)) return "pending";
+            if (string.IsNullOrWhiteSpace(jiraStatus)) return "assigned";
 
             var normalized = jiraStatus.ToLower();
 
@@ -509,7 +509,7 @@ namespace TeamTrack.Services
             if (normalized.Contains("future")) return "future_release";
             if (normalized.Contains("customer") || normalized.Contains("waiting")) return "waiting_customer";
 
-            return "pending";
+            return "assigned";
         }
 
         private static string MapPriority(string jiraPriority)

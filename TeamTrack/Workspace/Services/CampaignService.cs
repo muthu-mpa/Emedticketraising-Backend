@@ -29,10 +29,12 @@ namespace TeamTrack.Workspace.Services
         private readonly IEmailService _email;
         private readonly IConfiguration _config;
         private readonly ILogger<CampaignService> _logger;
+        private readonly IDoNotDisturbCheck? _dnd;
 
         public CampaignService(WorkspaceDbContext db, AppDbContext app, INotificationService notifications,
-            IEmailService email, IConfiguration config, ILogger<CampaignService> logger)
+            IEmailService email, IConfiguration config, ILogger<CampaignService> logger, IDoNotDisturbCheck? dnd = null)
         {
+            _dnd = dnd;
             _db = db;
             _app = app;
             _notifications = notifications;
@@ -139,6 +141,9 @@ namespace TeamTrack.Workspace.Services
             if (error != null) return WsResult<CampaignDetailDto>.Fail(400, error);
             var blockers = SendBlockers(c);
             if (blockers.Count > 0) return WsResult<CampaignDetailDto>.Fail(400, string.Join(" ", blockers));
+            // never email an address on the Marketing Do Not Disturb list
+            if (_dnd != null && await _dnd.IsBlockedAsync(c.ClientEmail))
+                return WsResult<CampaignDetailDto>.Fail(409, $"{c.ClientEmail} is on the Do Not Disturb list and cannot be emailed.");
             if (!confirm) return WsResult<CampaignDetailDto>.Fail(400, $"Please confirm: send to {c.ContactName} at {c.ClientEmail}.");
 
             // Claim the mail atomically (UPDATE ... WHERE status = 'draft') so two requests can never both send it.

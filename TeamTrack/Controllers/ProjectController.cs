@@ -208,7 +208,7 @@ namespace TeamTrack.Controllers
         }
 
         [HttpGet("employees/dropdown")]
-        [Authorize(Roles = "Employee,ProductManager")]
+        [Authorize(Roles = "Employee,ProductManager,Marketing")]
         public async Task<IActionResult> GetEmployeesDropdown()
         {
             var result = await _projectService.GetAllEmployeesAsync();

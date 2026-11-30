@@ -688,6 +688,10 @@ namespace TeamTrack.Migrations
                     b.Property<string>("FixedBuild")
                         .HasColumnType("text");
 
+                    b.Property<string>("FutureReleaseReason")
+                        .HasColumnType("text")
+                        .HasColumnName("future_release_reason");
+
                     b.Property<string>("Labels")
                         .HasColumnType("text")
                         .HasColumnName("labels");
@@ -724,6 +728,10 @@ namespace TeamTrack.Migrations
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("status");
+
+                    b.Property<string>("TargetRelease")
+                        .HasColumnType("text")
+                        .HasColumnName("target_release");
 
                     b.Property<string>("Team")
                         .HasColumnType("text")

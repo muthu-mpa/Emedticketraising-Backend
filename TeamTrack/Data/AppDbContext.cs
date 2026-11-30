@@ -170,6 +170,8 @@ namespace TeamTrack.Data
                 entity.Property(w => w.FixedBillNumber).HasColumnName("fixed_bill_number");
                 entity.Property(w => w.RaisedBillNumber).HasColumnName("raised_bill_number");
                 entity.Property(w => w.DeveloperBillLock).HasColumnName("developer_bill_lock");
+                entity.Property(w => w.FutureReleaseReason).HasColumnName("future_release_reason");
+                entity.Property(w => w.TargetRelease).HasColumnName("target_release");
                 entity.HasIndex(w => w.WorkNumber).IsUnique();
 
                 entity.HasOne(w => w.Project)

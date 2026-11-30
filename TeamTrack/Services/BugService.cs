@@ -271,7 +271,7 @@ namespace TeamTrack.Services
                 "closed" or "resolved" => "completed",
                 "fixed" => "fixed",
                 "in_progress" => "in_progress",
-                _ => "pending"
+                _ => "assigned"
             };
         }
 

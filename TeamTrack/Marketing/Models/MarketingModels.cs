@@ -7,14 +7,14 @@ namespace TeamTrack.Marketing.Models
 
         public static readonly string[] Stages = ["New", "Contacted", "Replied", "Interested", "Closed"];
         public static readonly string[] OpenStages = ["New", "Contacted", "Replied", "Interested"];
-        public static readonly string[] Channels = ["Paid search", "Social ads", "Email", "Webinar", "Content download", "Event", "Organic", "Referral", "Excel import"];
+        public static readonly string[] Channels = ["Paid search", "Social ads", "Email", "Webinar", "Content download", "Event", "Organic", "Referral", "Excel import", "Manual entry"];
         public static readonly string[] Campaigns =
-            ["Spring product launch", "Q4 webinar series", "Buyer’s guide ebook", "Pricing page retargeting", "SaaS Connect trade show", "Newsletter", "Excel import"];
+            ["Spring product launch", "Q4 webinar series", "Buyer’s guide ebook", "Pricing page retargeting", "SaaS Connect trade show", "Newsletter", "Excel import", "Manual entry"];
         public static readonly string[] Interests = ["Starter plan", "Pro plan", "Enterprise", "Integrations", "Not sure yet"];
         public static readonly string[] CloseReasons = ["Became a customer", "Not interested", "No response", "Wrong contact", "Duplicate"];
         public static readonly string[] HistoryKinds =
-            ["Captured", "Picked up", "Status", "Score", "Email sent", "Reply received", "Call", "Note", "Returned", "Closed"];
-        public static readonly string[] LoggableKinds = ["Email sent", "Reply received", "Call", "Note"];
+            ["Captured", "Picked up", "Status", "Score", "Email sent", "Reply received", "Call", "Note", "WhatsApp", "LinkedIn", "Other", "Do not disturb", "DND removed", "Returned", "Closed"];
+        public static readonly string[] LoggableKinds = ["Email sent", "Reply received", "Call", "Note", "WhatsApp", "LinkedIn", "Other"];
         public static readonly string[] Temperatures = ["Hot", "Warm", "Cold"];
 
         public static bool IsOpen(string stage) => stage != Closed;
@@ -50,6 +50,13 @@ namespace TeamTrack.Marketing.Models
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
         public DateTime? PickedUpAt { get; set; }
         public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+        /// <summary>Set when the lead was archived out of the work queue (soft delete). Null = active.</summary>
+        public DateTime? ArchivedAt { get; set; }
+        public int? ArchivedByUserId { get; set; }
+        /// <summary>Set when the lead asked not to be contacted / unsubscribed. Such a lead is never emailed again. Null = normal.</summary>
+        public DateTime? DndAt { get; set; }
+        public int? DndByUserId { get; set; }
+        public string? DndReason { get; set; }
 
         public ICollection<MkLeadHistoryEntry> History { get; set; } = [];
     }
@@ -100,6 +107,8 @@ namespace TeamTrack.Marketing.Models
         public DateTime UploadedAt { get; set; } = DateTime.UtcNow;
         public DateTime? UndoneAt { get; set; }
         public int? UndoneByUserId { get; set; }
+        /// <summary>The stored copy of the uploaded Excel file (null for uploads made before copies were kept).</summary>
+        public string? StoragePath { get; set; }
     }
 
     /// <summary>One line of the dashboard's recent activity.</summary>

@@ -42,8 +42,8 @@ Anything else gives 403. Changing a lead (return, stage, score, close, history) 
 | campaigns | Spring product launch, Q4 webinar series, Buyer’s guide ebook, Pricing page retargeting, SaaS Connect trade show, Newsletter |
 | interests | Starter plan, Pro plan, Enterprise, Integrations, Not sure yet |
 | closeReasons | Became a customer, Not interested, No response, Wrong contact, Duplicate |
-| historyKinds | Captured, Picked up, Status, Score, Email sent, Reply received, Call, Note, Returned, Closed |
-| loggableKinds | Email sent, Reply received, Call, Note (the ones a user may add by hand) |
+| historyKinds | Captured, Picked up, Status, Score, Email sent, Reply received, Call, Note, WhatsApp, LinkedIn, Other, Returned, Closed |
+| loggableKinds | Email sent, Reply received, Call, Note, WhatsApp, LinkedIn, Other (the ones a user may add by hand) |
 | temperatures | Hot, Warm, Cold |
 
 **Temperature** is derived from the score and is never stored: **Hot** is 70 or more, **Warm** is 40 to 69, **Cold** is below 40.
@@ -74,10 +74,42 @@ Query parameters (all optional):
 |---|---|
 | search | Case-insensitive match on name, company, email or title |
 | channel, campaign, stage, temperature | Must be one of the lookup values, otherwise 400 |
+| month | Leads created in that month, format `yyyy-MM` (e.g. `2026-11`), otherwise 400 |
 | sort | `score` (default), `name`, `created`, `lastContact`, `emails`. Ties are broken by name. |
 | dir | `desc` (default) or `asc` |
 
 Returns `LeadSummary[]`.
+
+### 4.3a `PUT /leads/{id}/date`  body `{ "date": "2026-11-05" }`
+Edits the date of a lead **waiting in the queue** (changes `createdAt`; the time of day is kept). This drives the "Waiting" days and the `month` filter.
+Errors: 400 bad format (`yyyy-MM-dd`) or future date, 404 unknown lead, 409 lead is owned or closed. Returns the updated `LeadSummary`.
+
+### 4.3c Add a lead by hand
+`POST /leads` body (same fields as the Excel sheet): `{ "organization", "contactName", "title", "orgPhone", "contactNumber", "linkedInUrl", "email", "orgEmail" }`.
+`organization` and `contactName` are required; emails must be valid. The lead lands in the work queue (stage New, score 20, channel and campaign "Manual entry") and its typed values are kept under the Excel header names. Returns the `LeadSummary`.
+400 validation, 409 the same person already exists (same duplicate rules as the import; the message says if that lead is archived or on the DND list).
+
+### 4.3d Do Not Disturb
+For a lead that asked not to be contacted or unsubscribed. It is never emailed again.
+- `POST /leads/{id}/dnd` body `{ "reason": "..." }` (reason optional, max 500): moves the lead to the DND list. Allowed for a lead in the queue or on the caller's own bench; 409 if it is on someone else's bench, archived or already DND.
+- `DELETE /leads/{id}/dnd`: takes it off the list again (back to the queue, or the owner's bench).
+- `GET /leads/dnd?search=`: the DND list, team-wide, most recently added first (`LeadSummary[]`).
+`LeadSummary` has `isDoNotDisturb`, `dndAt`, `dndReason`, `dndByName`. `dashboard.doNotDisturb` is the count.
+A DND lead is hidden from the queue, the work bench and the dashboard numbers; it cannot be picked up, archived, date-edited or logged as "Email sent" (409; notes, replies and calls can still be logged). History gets "Do not disturb" / "DND removed" entries.
+Campaign mails (`/api/workspace/campaigns/{id}/send`) are refused with 409 when the client email matches any email of a DND lead. A DND lead is also never re-created by the import or by hand (duplicate).
+
+### 4.3b Archive (replaces the old delete)
+Removing a lead from the queue **no longer deletes it**: it is archived. `DELETE /leads/{id}` no longer exists.
+- `POST /leads/{id}/archive`: archives a lead waiting in the queue. Returns the `LeadSummary` with `archivedAt` / `archivedByName`. 409 if owned, closed or already archived, 404 if unknown.
+- `POST /leads/{id}/restore`: brings it back to the queue. 409 if it is not archived.
+- `GET /leads/archived?search=`: all archived leads, most recently archived first (`LeadSummary[]`).
+Archived leads are hidden from the queue and the dashboard numbers, cannot be picked up or date-edited, and are kept when their file is archived. `dashboard.archived` is the archived count. Their history and files stay intact.
+
+**Uploaded files** (the old "Undo" is now "Archive file"; nothing is deleted):
+- `GET /leads/imports?archived=false|true`: active uploads (default) or archived uploads (Archive tab). Each row has `archived`, `archivedAt`, `archivedByName`, `archivable` (leads that would be archived with it) and `canArchive`.
+- `POST /leads/imports/{id}/archive`: archives the file and its untouched queue leads (leads already worked on stay). Returns `{ importId, fileName, archived, kept }`. 409 if already archived or nothing to archive.
+- `POST /leads/imports/{id}/restore`: restores the file and the leads archived with it. Returns `{ ..., restored }`. 409 if not archived.
+- The original file stays downloadable (`GET /leads/imports/{id}/file`) in both states. `POST /leads/imports/{id}/undo` no longer exists.
 
 ### 4.4 `GET /leads/bench?status=open|closed|all`
 The caller's own leads. Default is `open`. Newest pick-up first. Any other `status` gives 400.
@@ -85,6 +117,11 @@ The caller's own leads. Default is `open`. Newest pick-up first. Any other `stat
 ### 4.5 `GET /leads/{id}`
 `LeadDetail` is a `LeadSummary` plus `history[]`, newest first. Each entry has `kind`, `occurredAt`, `subject`, `body`, `text`, `createdByName` and `attachments[]`.
 404 if the lead is missing, 403 if the caller may not see it.
+Optional `historyLimit` (1-100) returns only the newest N entries. The response then also has `historyTotal` and `hasMoreHistory`. Without it, the full history is returned (as before).
+
+### 4.5a `GET /leads/{id}/history?skip=0&take=20&kinds=Email sent,Reply received`
+Pages through the history, newest first. `take` is 1-100 (default 20). `kinds` is an optional comma-separated filter on history kinds (unknown kind is 400).
+Returns `{ total, skip, hasMore, items[] }`. `total` counts only the entries matching `kinds`.
 
 ### 4.6 `POST /leads/{id}/pick-up`
 Claims an unowned, open lead.
@@ -115,7 +152,7 @@ Logs something the marketer did, with optional files. The caller must own the le
 
 | Form field | Rules |
 |---|---|
-| kind | Required. `Email sent`, `Reply received`, `Call` or `Note`. |
+| kind | Required. `Email sent`, `Reply received`, `Call`, `Note`, `WhatsApp`, `LinkedIn` or `Other` (use `loggableKinds` from /lookups). |
 | occurredAt | Optional ISO date. Defaults to now. Parsed as UTC. **Up to 5 minutes in the future is tolerated**, anything later gives 400. |
 | subject | Required for `Email sent`. Single line, max 300 characters. |
 | body | Optional, max 20,000 characters |
@@ -139,7 +176,7 @@ Streams the file. It is **not** the envelope.
 ## 5. Behaviour worth knowing
 
 - **Audit trail:** every state change (pick up, return, stage, score, close, auto-stage) adds a history entry. Every action also adds a line to the team activity feed (dashboard `recentActivity`).
-- **Counters** `emailsSent` and `lastContactAt` on a lead are computed from history (kinds Email sent, Reply received, Call), not stored.
+- **Counters** `emailsSent` and `lastContactAt` on a lead are computed from history (kinds Email sent, Reply received, Call, WhatsApp, LinkedIn), not stored. `Other` and `Note` do not count as contact.
 - **Upload safety:**
   - Files are stored under `uploads/marketing/<guid>.<ext>`, **outside `wwwroot`**, so they are never served as static files.
   - The original name is kept only for display, never used on disk.

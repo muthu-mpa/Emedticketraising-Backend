@@ -50,7 +50,7 @@ namespace TeamTrack.Tests
         }
 
         [Fact]
-        public async Task Upload_history_lists_files_and_undo_removes_only_untouched_leads()
+        public async Task Upload_history_lists_files_and_archiving_a_file_archives_only_untouched_leads()
         {
             var k = new MarketingKit();
             var r = Ok(await k.Svc().ImportAsync(k.Mara, Sheet("march.xlsx", Headers,
@@ -60,30 +60,56 @@ namespace TeamTrack.Tests
             Assert.Equal(r.ImportId, h.Id);
             Assert.Equal("march.xlsx", h.FileName);
             Assert.Equal(2, h.Imported);
-            Assert.True(h.CanUndo);
+            Assert.True(h.CanArchive);
+            Assert.False(h.Archived);
 
-            // one lead is picked up: undo must leave it alone
+            // one lead is picked up: archiving the file must leave it alone
             var queue = Ok(await k.Svc().QueueAsync(k.Mara, new QueueQuery()));
             Ok(await k.Svc().PickUpAsync(k.Mara, queue.First(l => l.Name == "Jane Roe").Id));
 
-            var undo = Ok(await k.Svc().UndoImportAsync(k.Mara, h.Id));
-            Assert.Equal(1, undo.Removed);
-            Assert.Equal(1, undo.Kept);
+            var res = Ok(await k.Svc().ArchiveImportAsync(k.Mara, h.Id));
+            Assert.Equal(1, res.Archived);
+            Assert.Equal(1, res.Kept);
             Assert.Empty(Ok(await k.Svc().QueueAsync(k.Mara, new QueueQuery())));
             Assert.Single(Ok(await k.Svc().BenchAsync(k.Mara, null)));
+            Assert.Equal("Sam Poe", Assert.Single(Ok(await k.Svc().ArchivedAsync(k.Mara, null))).Name); // archived, not deleted
 
-            var after = Assert.Single(Ok(await k.Svc().ImportsAsync(k.Mara)));
-            Assert.True(after.Undone);
-            Assert.False(after.CanUndo);
-            Fails(await k.Svc().UndoImportAsync(k.Mara, h.Id), 409, "already");
+            // the file left the active list and is in the archived list
+            Assert.Empty(Ok(await k.Svc().ImportsAsync(k.Mara)));
+            var after = Assert.Single(Ok(await k.Svc().ImportsAsync(k.Mara, archived: true)));
+            Assert.True(after.Archived);
+            Assert.NotNull(after.ArchivedAt);
+            Assert.False(after.CanArchive);
+            Fails(await k.Svc().ArchiveImportAsync(k.Mara, h.Id), 409, "already archived");
 
-            // the removed person can be uploaded again
-            Assert.Equal(1, Ok(await k.Svc().ImportAsync(k.Mara, Sheet("march.xlsx", Headers,
-                ["Beta", "Sam Poe", "CEO", "", "", "sam@beta.com", ""]))).Imported);
+            // restoring the file brings its leads back
+            var restored = Ok(await k.Svc().RestoreImportAsync(k.Mara, h.Id));
+            Assert.Equal(1, restored.Restored);
+            Assert.Equal("Sam Poe", Assert.Single(Ok(await k.Svc().QueueAsync(k.Mara, new QueueQuery()))).Name);
+            Assert.Empty(Ok(await k.Svc().ArchivedAsync(k.Mara, null)));
+            Assert.Single(Ok(await k.Svc().ImportsAsync(k.Mara)));
+            Fails(await k.Svc().RestoreImportAsync(k.Mara, h.Id), 409, "not archived");
         }
 
         [Fact]
-        public async Task A_waiting_lead_can_be_removed_but_not_one_on_a_bench()
+        public async Task The_original_excel_file_can_be_downloaded_also_after_archiving()
+        {
+            var k = new MarketingKit();
+            var r = Ok(await k.Svc().ImportAsync(k.Mara, Sheet("march.xlsx", Headers,
+                ["Acme", "Jane Roe", "CTO", "", "", "jane@acme.com", ""])));
+            Assert.True(Assert.Single(Ok(await k.Svc().ImportsAsync(k.Mara))).HasFile);
+
+            Ok(await k.Svc().ArchiveImportAsync(k.Mara, r.ImportId));
+            var file = Ok(await k.Svc().GetImportFileAsync(k.Mara, r.ImportId));
+            Assert.Equal("march.xlsx", file.FileName);
+            Assert.Equal("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", file.ContentType);
+            Assert.True(file.Content.Length > 0);
+
+            Fails(await k.Svc().GetImportFileAsync(k.Mara, Guid.NewGuid()), 404);
+        }
+
+        [Fact]
+        public async Task A_waiting_lead_can_be_archived_and_restored_but_not_one_on_a_bench()
         {
             var k = new MarketingKit();
             Ok(await k.Svc().ImportAsync(k.Mara, Sheet("a.xlsx", Headers,
@@ -94,14 +120,23 @@ namespace TeamTrack.Tests
             var sam = queue.First(l => l.Name == "Sam Poe");
             Ok(await k.Svc().PickUpAsync(k.Mara, sam.Id));
 
-            Fails(await k.Svc().RemoveFromQueueAsync(k.Mara, sam.Id), 409, "work queue");
-            Ok(await k.Svc().RemoveFromQueueAsync(k.Mara, jane.Id));
+            Fails(await k.Svc().ArchiveAsync(k.Mara, sam.Id), 409, "work queue");
+            var archived = Ok(await k.Svc().ArchiveAsync(k.Mara, jane.Id));
+            Assert.NotNull(archived.ArchivedAt);
             Assert.Empty(Ok(await k.Svc().QueueAsync(k.Mara, new QueueQuery())));
-            Fails(await k.Svc().RemoveFromQueueAsync(k.Mara, jane.Id), 404, "not found");
+            Assert.Equal("Jane Roe", Assert.Single(Ok(await k.Svc().ArchivedAsync(k.Mara, null))).Name);
+            Fails(await k.Svc().ArchiveAsync(k.Mara, jane.Id), 409, "already archived");
+            Fails(await k.Svc().PickUpAsync(k.Mara, jane.Id), 409, "archived");
+
+            var restored = Ok(await k.Svc().RestoreAsync(k.Mara, jane.Id));
+            Assert.Null(restored.ArchivedAt);
+            Assert.Equal("Jane Roe", Assert.Single(Ok(await k.Svc().QueueAsync(k.Mara, new QueueQuery()))).Name);
+            Assert.Empty(Ok(await k.Svc().ArchivedAsync(k.Mara, null)));
+            Fails(await k.Svc().RestoreAsync(k.Mara, jane.Id), 409, "not archived");
         }
 
         [Fact]
-        public async Task Removing_a_queue_lead_also_deletes_its_history_attachments_and_stored_files()
+        public async Task Archiving_a_queue_lead_keeps_its_history_attachments_and_stored_files()
         {
             var k = new MarketingKit();
             var imp = Ok(await k.Svc().ImportAsync(k.Mara, Sheet("a.xlsx", Headers,
@@ -114,29 +149,27 @@ namespace TeamTrack.Tests
             Ok(await k.Svc().AddHistoryAsync(k.Mara, jane.Id, new HistoryInput
             { Kind = "Note", Text = "Called", Files = [MarketingKit.File("brief.pdf", [1, 2, 3])] }));
             Ok(await k.Svc().ReturnAsync(k.Mara, jane.Id));
-            Assert.Single(k.Files.Stored);
+            Assert.Equal(2, k.Files.Stored.Count); // the uploaded sheet + brief.pdf
 
-            Assert.Equal(2, Assert.Single(Ok(await k.Svc().ImportsAsync(k.Mara))).Remaining);
-            var removed = Ok(await k.Svc().RemoveFromQueueAsync(k.Noah, jane.Id));
-            Assert.Equal("Jane Roe", removed.Name);
+            var archived = Ok(await k.Svc().ArchiveAsync(k.Noah, jane.Id));
+            Assert.Equal("Jane Roe", archived.Name);
 
-            Assert.Empty(k.Files.Stored);
+            Assert.Equal(2, k.Files.Stored.Count); // nothing is deleted: the sheet and the attachment are both kept
             Assert.DoesNotContain(Ok(await k.Svc().QueueAsync(k.Mara, new QueueQuery())), l => l.Id == jane.Id);
-            Assert.Equal(1, Assert.Single(Ok(await k.Svc().ImportsAsync(k.Mara))).Remaining);
             await using var db = k.NewContext();
-            Assert.Empty(db.History.Where(h => h.LeadId == jane.Id));
-            Assert.Empty(db.Attachments);
+            Assert.NotEmpty(db.History.Where(h => h.LeadId == jane.Id));
+            Assert.Single(db.Attachments);
         }
 
         [Fact]
-        public async Task Removing_is_refused_for_owned_closed_and_unknown_leads()
+        public async Task Archiving_is_refused_for_owned_closed_and_unknown_leads()
         {
             var k = new MarketingKit();
             var owned = await k.AddLeadAsync("Owned One", owner: 1);
             var closed = await k.AddLeadAsync("Closed One", stage: "Closed");
-            Fails(await k.Svc().RemoveFromQueueAsync(k.Noah, owned), 409, "work queue");
-            Fails(await k.Svc().RemoveFromQueueAsync(k.Mara, closed), 409, "work queue");
-            Fails(await k.Svc().RemoveFromQueueAsync(k.Mara, Guid.NewGuid()), 404, "not found");
+            Fails(await k.Svc().ArchiveAsync(k.Noah, owned), 409, "work queue");
+            Fails(await k.Svc().ArchiveAsync(k.Mara, closed), 409, "work queue");
+            Fails(await k.Svc().ArchiveAsync(k.Mara, Guid.NewGuid()), 404, "not found");
             await using var db = k.NewContext();
             Assert.Equal(2, db.Leads.Count()); // nothing was deleted
         }

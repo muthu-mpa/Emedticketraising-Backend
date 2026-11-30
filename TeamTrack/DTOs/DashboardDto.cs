@@ -24,6 +24,7 @@ namespace TeamTrack.DTOs
         public int Reopen { get; set; }
         public int TestingCompleted { get; set; }
         public int Released { get; set; }
+        public int FutureRelease { get; set; }
         public int Testing { get; set; }
         public int BugFound { get; set; }
         public int Closed { get; set; }
@@ -53,6 +54,7 @@ namespace TeamTrack.DTOs
         public int Reopen { get; set; }
         public int TestingCompleted { get; set; }
         public int Released { get; set; }
+        public int FutureRelease { get; set; }
         public int Testing { get; set; }
         public int BugFound { get; set; }
         public int Closed { get; set; }
