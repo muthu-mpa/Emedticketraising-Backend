@@ -163,6 +163,8 @@ namespace TeamTrack.Models
         public DateTime NoteDate { get; set; } = DateTime.UtcNow.Date;
         public string Priority { get; set; } = "medium";
         public int? AssignedToUserId { get; set; }
+        /// <summary>False while the assignee has not yet opened My Notes since the note was assigned to them (drives the sidebar count).</summary>
+        public bool AssigneeSeen { get; set; } = true;
 
         public User? User { get; set; }
         public User? AssignedTo { get; set; }

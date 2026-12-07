@@ -181,6 +181,7 @@ using (var scope = app.Services.CreateScope())
                 CONSTRAINT ""FK_personal_notes_users_user_id"" FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
             );
             ALTER TABLE personal_notes ADD COLUMN IF NOT EXISTS priority text NOT NULL DEFAULT 'medium';
+            ALTER TABLE personal_notes ADD COLUMN IF NOT EXISTS assignee_seen boolean NOT NULL DEFAULT true;
             ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_picture text;
             ALTER TABLE work_items ADD COLUMN IF NOT EXISTS work_type text NOT NULL DEFAULT 'Task';
             ALTER TABLE work_items ADD COLUMN IF NOT EXISTS start_date timestamp with time zone;

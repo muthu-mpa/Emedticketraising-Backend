@@ -86,6 +86,13 @@ namespace TeamTrack.DTOs
         public string CreatedByName { get; set; } = string.Empty;
     }
 
+    public class WorkItemTabDto
+    {
+        public string Key { get; set; } = "";
+        public string Label { get; set; } = "";
+        public int Count { get; set; }
+    }
+
     // ── ProductAdmin Dashboard ──
     public class AdminDashboardResponseDto
     {

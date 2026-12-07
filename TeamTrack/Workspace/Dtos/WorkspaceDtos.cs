@@ -180,11 +180,24 @@ namespace TeamTrack.Workspace.Dtos
         public string Name { get; set; } = "";
         /// <summary>Employee | ProductManager | Both</summary>
         public string Role { get; set; } = "";
+        /// <summary>Text to show in the UI: "Dev &amp; Testing Team" | "Product Manager" | "Marketing Team".</summary>
+        public string RoleLabel { get; set; } = "";
         public string? ProfilePicture { get; set; }
         public List<string> Projects { get; set; } = [];
         /// <summary>Always "working" (the leave backend is not used by the people panel).</summary>
         public string TodayStatus { get; set; } = "working";
         public string TodayLabel { get; set; } = "Working";
+        /// <summary>Role-specific counts for the People card. Empty when none apply. Filled by the people list only.</summary>
+        public List<PersonStatDto> Stats { get; set; } = [];
+    }
+
+    /// <summary>One "value label" pair on a People card. Tone: null | "warn" | "good".</summary>
+    public class PersonStatDto
+    {
+        public string Key { get; set; } = "";
+        public string Label { get; set; } = "";
+        public int Value { get; set; }
+        public string? Tone { get; set; }
     }
 
     public class PeopleListDto

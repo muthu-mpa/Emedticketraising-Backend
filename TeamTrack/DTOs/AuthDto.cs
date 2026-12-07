@@ -42,6 +42,11 @@ namespace TeamTrack.DTOs
         public string NewPassword { get; set; } = string.Empty;
     }
 
+    public class UpdateNameRequestDto
+    {
+        public string Name { get; set; } = string.Empty;
+    }
+
     public class AdminResetPasswordRequestDto
     {
         public string NewPassword { get; set; } = string.Empty;

@@ -273,6 +273,7 @@ namespace TeamTrack.Data
                 entity.Property(n => n.NoteDate).HasColumnName("note_date");
                 entity.Property(n => n.Priority).HasColumnName("priority");
                 entity.Property(n => n.AssignedToUserId).HasColumnName("assigned_to_user_id");
+                entity.Property(n => n.AssigneeSeen).HasColumnName("assignee_seen").HasDefaultValue(true);
 
                 entity.HasOne(n => n.User)
                       .WithMany()

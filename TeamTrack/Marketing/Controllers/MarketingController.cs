@@ -113,7 +113,7 @@ namespace TeamTrack.Marketing.Controllers
             => body == null ? BadBody() : Respond(await _marketing.SetQueueDateAsync(Me, id, body.Date));
 
         [HttpGet("leads/bench")]
-        public async Task<IActionResult> Bench([FromQuery] string? status) => Respond(await _marketing.BenchAsync(Me, status));
+        public async Task<IActionResult> Bench([FromQuery] string? status, [FromQuery] string? search) => Respond(await _marketing.BenchAsync(Me, status, search));
 
         [HttpGet("leads/{id:guid}")]
         public async Task<IActionResult> Get(Guid id, [FromQuery] int? historyLimit) => Respond(await _marketing.GetAsync(Me, id, historyLimit));

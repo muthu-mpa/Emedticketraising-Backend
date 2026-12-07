@@ -107,13 +107,71 @@ namespace TeamTrack.Controllers
 
         // ==================== WORK ITEMS ====================
 
+        public const string FunctionalRequirementType = "Functional Requirements";
+
+        /// <summary>Projects a Marketing user can raise a requirement against (id, name, number only).</summary>
+        [HttpGet("requirements/projects")]
+        [Authorize(Roles = "Employee,ProductManager,Marketing")]
+        public async Task<IActionResult> GetRequirementProjects([FromServices] AppDbContext context)
+        {
+            var projects = await context.Projects
+                .OrderBy(p => p.Name)
+                .Select(p => new RequirementProjectDto { Id = p.Id, Name = p.Name, ProjectNumber = p.ProjectNumber })
+                .ToListAsync();
+            return Ok(ApiResponse<List<RequirementProjectDto>>.SuccessResponse(projects, "Projects fetched successfully"));
+        }
+
+        /// <summary>Functional requirements I raised (newest first). Optional status and search filters.</summary>
+        [HttpGet("requirements/mine")]
+        [Authorize(Roles = "Employee,ProductManager,Marketing")]
+        public async Task<IActionResult> GetMyRequirements([FromQuery] string? status, [FromQuery] string? search, [FromServices] AppDbContext context)
+        {
+            var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+            var q = context.WorkItems.AsNoTracking()
+                .Where(w => w.CreatedByUserId == userId && w.WorkType == FunctionalRequirementType);
+            if (!string.IsNullOrWhiteSpace(status) && status != "all")
+                q = q.Where(w => w.Status == status);
+            if (!string.IsNullOrWhiteSpace(search))
+                q = q.Where(w => w.Title.Contains(search) || w.WorkNumber.Contains(search));
+
+            var items = await q.OrderByDescending(w => w.CreatedAt)
+                .Select(w => new MyRequirementDto
+                {
+                    Id = w.Id,
+                    WorkNumber = w.WorkNumber,
+                    Title = w.Title,
+                    Description = w.Description,
+                    Status = w.Status,
+                    Priority = w.Priority,
+                    ProjectId = w.ProjectId,
+                    ProjectName = w.Project != null ? w.Project.Name : null,
+                    AssignedToName = w.AssignedTo != null ? w.AssignedTo.Name : null,
+                    DueDate = w.DueDate,
+                    CreatedAt = w.CreatedAt,
+                    AttachmentUrls = w.AttachmentUrls
+                })
+                .ToListAsync();
+            return Ok(ApiResponse<List<MyRequirementDto>>.SuccessResponse(items, "Requirements fetched successfully"));
+        }
+
         [HttpPost("{projectId}/workitems")]
-        [Authorize(Roles = "Employee,ProductManager")]
+        [Authorize(Roles = "Employee,ProductManager,Marketing")]
         public async Task<IActionResult> CreateWorkItem
             (int projectId, [FromBody] CreateWorkItemRequestDto request)
         {
             if (string.IsNullOrEmpty(request.Title))
                 return BadRequest(ApiResponse<string>.FailureResponse("Title is required"));
+
+            // Marketing can only raise functional requirements; the product manager triages and assigns them.
+            // (A Marketing token also carries the Employee role, so test Marketing, not "not Employee".)
+            if (User.IsInRole("Marketing") && !User.IsInRole("ProductManager"))
+            {
+                if (projectId <= 0)
+                    return BadRequest(ApiResponse<string>.FailureResponse("Project is required"));
+                request.WorkType = FunctionalRequirementType;
+                request.AssignedToUserId = null;
+                request.ParentId = null;
+            }
 
             var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
             try
@@ -692,6 +750,61 @@ namespace TeamTrack.Controllers
             return Ok(ApiResponse<WorkItemResponseDto>.SuccessResponse(result!, "Description updated successfully"));
         }
 
+        [HttpPut("workitems/{workItemId}/labels")]
+        [Authorize(Roles = "Employee,ProductManager")]
+        public async Task<IActionResult> UpdateWorkItemLabels(
+            int workItemId,
+            [FromBody] UpdateWorkItemLabelsRequestDto request,
+            [FromServices] IRepository<WorkItem> workItemRepo,
+            [FromServices] IRepository<WorkItemActivityLog> activityRepo)
+        {
+            var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+            var userRole = User.FindFirstValue(ClaimTypes.Role) ?? "Employee";
+
+            var workItem = await workItemRepo.GetAsync(w => w.Id == workItemId);
+            if (workItem == null)
+                return NotFound(ApiResponse<string>.FailureResponse("Task not found"));
+
+            if (userRole != "ProductManager")
+            {
+                var dbContext = HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+                var isMember = (workItem.AssignedToUserId == userId || workItem.CreatedByUserId == userId) ||
+                    await dbContext.Projects
+                        .Where(p => p.Id == workItem.ProjectId)
+                        .AnyAsync(p => p.AssignedEmployees.Any(e => e.Id == userId));
+
+                if (!isMember)
+                    return StatusCode(403, ApiResponse<string>.FailureResponse("You must be a member of this project to edit tasks"));
+            }
+
+            var oldLabels = workItem.Labels;
+            var newLabels = string.IsNullOrWhiteSpace(request.Labels) ? null : request.Labels.Trim();
+            if (newLabels != null && newLabels.Length > 200)
+                return BadRequest(ApiResponse<string>.FailureResponse("Labels must be 200 characters or fewer"));
+
+            workItem.Labels = newLabels;
+            workItem.UpdatedAt = DateTime.UtcNow;
+            await workItemRepo.SaveAsync();
+
+            if ((oldLabels ?? "") != (newLabels ?? ""))
+            {
+                await activityRepo.AddAsync(new WorkItemActivityLog
+                {
+                    WorkItemId = workItem.Id,
+                    Action = "FieldChanged",
+                    FieldName = "Labels",
+                    OldValue = oldLabels ?? "",
+                    NewValue = newLabels ?? "",
+                    ByUserId = userId,
+                    Timestamp = DateTime.UtcNow
+                });
+                await activityRepo.SaveAsync();
+            }
+
+            var result = await _projectService.GetWorkItemByIdAsync(workItemId);
+            return Ok(ApiResponse<WorkItemResponseDto>.SuccessResponse(result!, "Labels updated successfully"));
+        }
+
         [HttpPost("workitems/{workItemId}/attachments")]
         [Authorize(Roles = "Employee,ProductManager")]
         public async Task<IActionResult> AddWorkItemAttachment(
@@ -1015,11 +1128,62 @@ namespace TeamTrack.Controllers
                     AssignedToUserId = n.AssignedToUserId,
                     AssignedToUserName = n.AssignedTo != null ? n.AssignedTo.Name : null,
                     CreatorUserId = n.UserId,
-                    CreatorUserName = n.User != null ? n.User.Name : null
+                    CreatorUserName = n.User != null ? n.User.Name : null,
+                    IsNew = n.AssignedToUserId == userId && n.UserId != userId && !n.AssigneeSeen
                 })
                 .ToListAsync();
 
             return Ok(ApiResponse<List<PersonalNoteDto>>.SuccessResponse(notes, "Personal notes fetched successfully."));
+        }
+
+        /// <summary>Notes other people assigned to me that I have not opened yet. Drives the My Notes badge in the sidebar.</summary>
+        [HttpGet("personalnotes/unread-count")]
+        public async Task<IActionResult> GetPersonalNotesUnreadCount([FromServices] AppDbContext context)
+        {
+            var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier);
+            if (userIdClaim == null) return Unauthorized(ApiResponse<object>.FailureResponse("Unauthorized."));
+            int userId = int.Parse(userIdClaim.Value);
+
+            var count = await context.PersonalNotes
+                .CountAsync(n => n.AssignedToUserId == userId && n.UserId != userId && !n.AssigneeSeen);
+            return Ok(ApiResponse<int>.SuccessResponse(count, "Unread notes count fetched successfully."));
+        }
+
+        /// <summary>Call when the user opens My Notes: clears the badge for notes assigned to them.</summary>
+        [HttpPost("personalnotes/mark-seen")]
+        public async Task<IActionResult> MarkPersonalNotesSeen([FromServices] AppDbContext context)
+        {
+            var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier);
+            if (userIdClaim == null) return Unauthorized(ApiResponse<object>.FailureResponse("Unauthorized."));
+            int userId = int.Parse(userIdClaim.Value);
+
+            var unseen = await context.PersonalNotes
+                .Where(n => n.AssignedToUserId == userId && !n.AssigneeSeen)
+                .ToListAsync();
+            foreach (var n in unseen) n.AssigneeSeen = true;
+            await context.SaveChangesAsync();
+            return Ok(ApiResponse<int>.SuccessResponse(unseen.Count, "Notes marked as seen."));
+        }
+
+        /// <summary>
+        /// Tells the assignee (bell notification + unread badge) that a note was assigned to them.
+        /// The bell lives in the Workspace feature; when that is off, only the badge works. Never fails the note save.
+        /// </summary>
+        private async Task NotifyNoteAssigneeAsync(PersonalNote note, int actorId)
+        {
+            try
+            {
+                var notifications = HttpContext.RequestServices.GetService<Workspace.Services.INotificationService>();
+                var wsDb = HttpContext.RequestServices.GetService<Workspace.Data.WorkspaceDbContext>();
+                if (notifications == null || wsDb == null || note.AssignedToUserId == null) return;
+
+                var actorName = User.Identity?.Name ?? "Someone";
+                var preview = note.Content.Length > 80 ? note.Content[..80] + "…" : note.Content;
+                notifications.Queue([note.AssignedToUserId.Value], "note_assigned",
+                    $"{actorName} assigned you a note: \"{preview}\"", "/notes");
+                await wsDb.SaveChangesAsync();
+            }
+            catch { /* notification is best-effort */ }
         }
 
         [HttpPost("personalnotes")]
@@ -1053,8 +1217,17 @@ namespace TeamTrack.Controllers
                 AssignedToUserId = request.AssignedToUserId
             };
 
+            var assignedToOther = note.AssignedToUserId.HasValue && note.AssignedToUserId.Value != userId;
+            if (assignedToOther)
+            {
+                if (!await context.Users.AnyAsync(u => u.Id == note.AssignedToUserId!.Value && u.IsActive))
+                    return BadRequest(ApiResponse<object>.FailureResponse("Assigned user not found."));
+                note.AssigneeSeen = false;
+            }
+
             context.PersonalNotes.Add(note);
             await context.SaveChangesAsync();
+            if (assignedToOther) await NotifyNoteAssigneeAsync(note, userId);
 
             // Load assignee name if set
             string? assignedToName = null;
@@ -1111,9 +1284,21 @@ namespace TeamTrack.Controllers
             note.Content = request.Content;
             note.NoteDate = noteDate.Date.ToUniversalTime();
             note.Priority = priority.ToLower();
+            var previousAssignee = note.AssignedToUserId;
             note.AssignedToUserId = request.AssignedToUserId;
 
+            var newlyAssignedToOther = note.AssignedToUserId.HasValue
+                && note.AssignedToUserId.Value != userId
+                && note.AssignedToUserId != previousAssignee;
+            if (newlyAssignedToOther)
+            {
+                if (!await context.Users.AnyAsync(u => u.Id == note.AssignedToUserId!.Value && u.IsActive))
+                    return BadRequest(ApiResponse<object>.FailureResponse("Assigned user not found."));
+                note.AssigneeSeen = false;
+            }
+
             await context.SaveChangesAsync();
+            if (newlyAssignedToOther) await NotifyNoteAssigneeAsync(note, userId);
 
             // Load assignee name if set
             string? assignedToName = null;
@@ -1882,6 +2067,29 @@ namespace TeamTrack.Controllers
         }
     }
 
+    public class RequirementProjectDto
+    {
+        public int Id { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public string ProjectNumber { get; set; } = string.Empty;
+    }
+
+    public class MyRequirementDto
+    {
+        public int Id { get; set; }
+        public string WorkNumber { get; set; } = string.Empty;
+        public string Title { get; set; } = string.Empty;
+        public string? Description { get; set; }
+        public string Status { get; set; } = string.Empty;
+        public string Priority { get; set; } = string.Empty;
+        public int? ProjectId { get; set; }
+        public string? ProjectName { get; set; }
+        public string? AssignedToName { get; set; }
+        public DateTime? DueDate { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public string? AttachmentUrls { get; set; }
+    }
+
     public class PersonalNoteDto
     {
         public int Id { get; set; }
@@ -1893,6 +2101,8 @@ namespace TeamTrack.Controllers
         public string? AssignedToUserName { get; set; }
         public int CreatorUserId { get; set; }
         public string? CreatorUserName { get; set; }
+        /// <summary>True when someone else assigned this note to me and I have not opened My Notes since.</summary>
+        public bool IsNew { get; set; }
     }
 
     public class CreatePersonalNoteRequest

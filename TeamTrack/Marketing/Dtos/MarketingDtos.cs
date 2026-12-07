@@ -172,6 +172,51 @@ namespace TeamTrack.Marketing.Dtos
         public List<ActivityDto> RecentActivity { get; set; } = [];
     }
 
+    /// <summary>The Product Manager's view of the Marketing team (GET /api/dashboard/marketing).</summary>
+    public class MarketingTeamDashboardDto
+    {
+        /// <summary>The period the activity figures cover (UTC). Null = all time.</summary>
+        public DateTime? From { get; set; }
+        public DateTime? To { get; set; }
+        public int TeamSize { get; set; }
+        public int LeadsTracked { get; set; }
+        public int WaitingInQueue { get; set; }
+        public int InProgress { get; set; }
+        public int Closed { get; set; }
+        public int CustomersWon { get; set; }
+        public int Archived { get; set; }
+        public int DoNotDisturb { get; set; }
+        /// <summary>Emails sent in the period.</summary>
+        public int EmailsSent { get; set; }
+        public int Replies { get; set; }
+        public int Calls { get; set; }
+        /// <summary>Leads with a reply ÷ leads with an email, fraction 0..1.</summary>
+        public double ReplyRate { get; set; }
+        public List<StageCountDto> ByStage { get; set; } = [];
+        public List<ChannelCountDto> ByChannel { get; set; } = [];
+        public List<TemperatureCountDto> ByTemperature { get; set; } = [];
+        public List<CampaignCountDto> ByCampaign { get; set; } = [];
+        public List<MarketingMemberStatsDto> Members { get; set; } = [];
+        public List<ActivityDto> RecentActivity { get; set; } = [];
+    }
+
+    public class MarketingMemberStatsDto
+    {
+        public int UserId { get; set; }
+        public string Name { get; set; } = "";
+        public string? ProfilePicture { get; set; }
+        /// <summary>Open leads currently on this person's work bench.</summary>
+        public int OnBench { get; set; }
+        public int HotLeads { get; set; }
+        public int LeadsPickedUp { get; set; }
+        public int CustomersWon { get; set; }
+        public int ClosedLeads { get; set; }
+        public int EmailsSent { get; set; }
+        public int Replies { get; set; }
+        public int Calls { get; set; }
+        public DateTime? LastActivityAt { get; set; }
+    }
+
     public class StageCountDto { public string Stage { get; set; } = ""; public int Count { get; set; } }
     public class ChannelCountDto { public string Channel { get; set; } = ""; public int Count { get; set; } }
     public class TemperatureCountDto { public string Temperature { get; set; } = ""; public int Count { get; set; } }

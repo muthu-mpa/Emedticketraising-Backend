@@ -497,6 +497,48 @@ namespace TeamTrack.Services
             _ => 13
         };
 
+        /// <summary>The Work Items tabs after "All": one per status, in lifecycle order. Statuses lists every stored spelling the tab covers.</summary>
+        private static readonly (string Key, string Label, string[] Statuses)[] WorkItemTabs =
+        {
+            ("assigned", "Assigned", new[] { "assigned", "pending" }),
+            ("in_progress", "In Progress", new[] { "in_progress" }),
+            ("completed", "Resolved", new[] { "completed" }),
+            ("testing_in_progress", "Testing In Progress", new[] { "testing_in_progress" }),
+            ("bugs", "Bugs", new[] { "bugs" }),
+            ("open", "Open", new[] { "open" }),
+            ("fixed", "Fixed", new[] { "fixed" }),
+            ("reopened", "Reopen", new[] { "reopened", "reopen" }),
+            ("waiting_customer", "Waiting For Customer", new[] { "waiting_customer" }),
+            ("testing_completed", "Testing Completed", new[] { "testing_completed" }),
+            ("released", "Released", new[] { "released" }),
+            ("future_release", "Moved To Future Release", new[] { "future_release" }),
+            ("closed", "Closed", new[] { "closed" }),
+        };
+
+        private static string[]? StatusesOfTab(string? tab)
+        {
+            if (string.IsNullOrWhiteSpace(tab) || tab.Equals("all", StringComparison.OrdinalIgnoreCase)) return null;
+            var t = tab.Trim();
+            var hit = WorkItemTabs.FirstOrDefault(x => x.Key.Equals(t, StringComparison.OrdinalIgnoreCase)
+                || x.Statuses.Contains(t, StringComparer.OrdinalIgnoreCase));
+            return hit.Key == null ? new[] { t.ToLower() } : hit.Statuses; // unknown value: match that raw status (usually nothing)
+        }
+
+        public async Task<List<WorkItemTabDto>> GetAdminWorkItemTabsAsync(int? projectId)
+        {
+            var q = _workItemRepo.Query().AsQueryable();
+            if (projectId.HasValue) q = q.Where(w => w.ProjectId == projectId.Value);
+            var counts = await q.GroupBy(w => w.Status).Select(g => new { Status = g.Key, Count = g.Count() }).ToListAsync();
+
+            var tabs = new List<WorkItemTabDto> { new() { Key = "all", Label = "All", Count = counts.Sum(c => c.Count) } };
+            tabs.AddRange(WorkItemTabs.Select(t => new WorkItemTabDto
+            {
+                Key = t.Key, Label = t.Label,
+                Count = counts.Where(c => t.Statuses.Contains(c.Status, StringComparer.OrdinalIgnoreCase)).Sum(c => c.Count),
+            }));
+            return tabs;
+        }
+
         public async Task<PagedResult<WorkItemResponseDto>> GetAdminWorkItemsAsync(int? projectId, string tab, int page, int pageSize)
         {
             var query = _workItemRepo.Query()
@@ -509,10 +551,10 @@ namespace TeamTrack.Services
             if (projectId.HasValue)
                 query = query.Where(w => w.ProjectId == projectId.Value);
 
-            if (tab == "open")
-                query = query.Where(w => w.Status != "released" && w.Status != "closed" && w.Status != "testing_completed");
-            else if (tab == "closed")
-                query = query.Where(w => w.Status == "fixed" || w.Status == "completed" || w.Status == "testing_completed" || w.Status == "released" || w.Status == "closed");
+            // tab = "all" (or empty) or one status key from WorkItemTabs; a tab can cover legacy spellings of the same status.
+            var statuses = StatusesOfTab(tab);
+            if (statuses != null)
+                query = query.Where(w => statuses.Contains(w.Status));
 
             var totalCount = await query.CountAsync();
 

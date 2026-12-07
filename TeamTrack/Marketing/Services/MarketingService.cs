@@ -13,8 +13,11 @@ namespace TeamTrack.Marketing.Services
     {
         LookupsDto Lookups();
         Task<WsResult<DashboardDto>> DashboardAsync(CurrentUser user);
+        Task<WsResult<MarketingTeamDashboardDto>> TeamDashboardAsync(CurrentUser user, DateTime? from, DateTime? to);
+        /// <summary>All-time per-person figures (same aggregation as the team dashboard's members[]), keyed by user id.</summary>
+        Task<Dictionary<int, MarketingMemberStatsDto>> MemberStatsAsync(IReadOnlyCollection<int> userIds);
         Task<WsResult<List<LeadSummaryDto>>> QueueAsync(CurrentUser user, QueueQuery query);
-        Task<WsResult<List<LeadSummaryDto>>> BenchAsync(CurrentUser user, string? status);
+        Task<WsResult<List<LeadSummaryDto>>> BenchAsync(CurrentUser user, string? status, string? search = null);
         Task<WsResult<LeadDetailDto>> GetAsync(CurrentUser user, Guid id, int? historyLimit = null);
         Task<WsResult<HistoryPageDto>> HistoryAsync(CurrentUser user, Guid id, int skip, int take, string? kinds);
         Task<WsResult<LeadImportResultDto>> ImportAsync(CurrentUser user, IncomingFile file);
@@ -131,6 +134,115 @@ namespace TeamTrack.Marketing.Services
                 }).ToList(),
                 RecentActivity = activity.Select(a => new ActivityDto { Text = a.Text, At = Utc(a.At) }).ToList(),
             });
+        }
+
+        /// <summary>Product Manager's team view: lead totals (all time) and activity figures for the period, with one row per marketing person.</summary>
+        public async Task<WsResult<MarketingTeamDashboardDto>> TeamDashboardAsync(CurrentUser user, DateTime? from, DateTime? to)
+        {
+            if (!user.IsPM) return WsResult<MarketingTeamDashboardDto>.Fail(403, "Only a Product Manager can see the Marketing team dashboard.");
+            if (from != null && to != null && from > to) return WsResult<MarketingTeamDashboardDto>.Fail(400, "fromDate must not be after toDate.");
+
+            var fromUtc = from == null ? (DateTime?)null : DateTime.SpecifyKind(from.Value.Date, DateTimeKind.Utc);
+            var toUtc = to == null ? (DateTime?)null : DateTime.SpecifyKind(to.Value.Date.AddDays(1), DateTimeKind.Utc); // exclusive end
+
+            var members = await _app.Users.AsNoTracking().Where(u => u.IsActive && u.UserType == "Marketing")
+                .Select(u => new { u.Id, u.Name, u.ProfilePicture }).ToListAsync();
+
+            var leads = await LoadLeadRowsAsync();
+            var archived = await _db.Leads.AsNoTracking().CountAsync(l => l.ArchivedAt != null);
+            var dnd = await _db.Leads.AsNoTracking().CountAsync(l => l.DndAt != null);
+            var contacts = await LoadContactRowsAsync(fromUtc, toUtc);
+            var lastActivity = await LoadLastActivityAsync();
+
+            var emails = contacts.Where(c => c.Kind == "Email sent").ToList();
+            var leadsWithEmail = emails.Select(c => c.LeadId).Distinct().Count();
+            var leadsWithReply = contacts.Where(c => c.Kind == "Reply received").Select(c => c.LeadId).Distinct().Count();
+
+            var campaignOf = await _db.Leads.AsNoTracking().Select(l => new { l.Id, l.Campaign }).ToDictionaryAsync(l => l.Id, l => l.Campaign);
+            var activity = await _db.Activity.AsNoTracking().OrderByDescending(a => a.At).Take(10).ToListAsync();
+
+            var rows = BuildMemberRows(members.Select(m => (m.Id, m.Name, m.ProfilePicture)), leads, contacts, lastActivity, fromUtc, toUtc)
+                .OrderByDescending(r => r.EmailsSent + r.Replies + r.Calls).ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToList();
+
+            return WsResult<MarketingTeamDashboardDto>.Ok(new MarketingTeamDashboardDto
+            {
+                From = fromUtc, To = to == null ? null : DateTime.SpecifyKind(to.Value.Date, DateTimeKind.Utc),
+                TeamSize = members.Count,
+                LeadsTracked = leads.Count,
+                WaitingInQueue = leads.Count(l => l.OwnerUserId == null && MarketingValues.IsOpen(l.Stage)),
+                InProgress = leads.Count(l => l.OwnerUserId != null && MarketingValues.IsOpen(l.Stage)),
+                Closed = leads.Count(l => l.Stage == MarketingValues.Closed),
+                CustomersWon = leads.Count(l => l.Stage == MarketingValues.Closed && l.CloseReason == "Became a customer"),
+                Archived = archived,
+                DoNotDisturb = dnd,
+                EmailsSent = emails.Count,
+                Replies = contacts.Count(c => c.Kind == "Reply received"),
+                Calls = contacts.Count(c => c.Kind == "Call"),
+                ReplyRate = leadsWithEmail == 0 ? 0 : Math.Round(Math.Min(1.0, (double)leadsWithReply / leadsWithEmail), 4),
+                ByStage = MarketingValues.Stages.Select(s => new StageCountDto { Stage = s, Count = leads.Count(l => l.Stage == s) }).ToList(),
+                ByChannel = MarketingValues.Channels.Select(c => new ChannelCountDto { Channel = c, Count = leads.Count(l => l.Channel == c) }).ToList(),
+                ByTemperature = MarketingValues.Temperatures.Select(t => new TemperatureCountDto { Temperature = t, Count = leads.Count(l => MarketingValues.TemperatureOf(l.Score) == t) }).ToList(),
+                ByCampaign = MarketingValues.Campaigns.Select(c => new CampaignCountDto
+                {
+                    Campaign = c,
+                    Leads = leads.Count(l => l.Campaign == c),
+                    Emails = emails.Count(e => campaignOf.GetValueOrDefault(e.LeadId) == c),
+                }).ToList(),
+                Members = rows,
+                RecentActivity = activity.Select(a => new ActivityDto { Text = a.Text, At = Utc(a.At) }).ToList(),
+            });
+        }
+
+        // ---- shared aggregation: the team dashboard's members[] and the People panel cards both come from here ----
+
+        private sealed record LeadRow(string Stage, string Channel, string Campaign, int Score, int? OwnerUserId, string? CloseReason, DateTime? PickedUpAt);
+        private sealed record ContactRow(string Kind, Guid LeadId, int? CreatedByUserId, DateTime OccurredAt);
+
+        private Task<List<LeadRow>> LoadLeadRowsAsync()
+            => _db.Leads.AsNoTracking().Where(l => l.ArchivedAt == null && l.DndAt == null)
+                .Select(l => new LeadRow(l.Stage, l.Channel, l.Campaign, l.Score, l.OwnerUserId, l.CloseReason, l.PickedUpAt)).ToListAsync();
+
+        private Task<List<ContactRow>> LoadContactRowsAsync(DateTime? fromUtc, DateTime? toUtc)
+        {
+            var history = _db.History.AsNoTracking().Where(h => h.CreatedByUserId != null);
+            if (fromUtc != null) history = history.Where(h => h.OccurredAt >= fromUtc);
+            if (toUtc != null) history = history.Where(h => h.OccurredAt < toUtc);
+            return history.Where(h => h.Kind == "Email sent" || h.Kind == "Reply received" || h.Kind == "Call")
+                .Select(h => new ContactRow(h.Kind, h.LeadId, h.CreatedByUserId, h.OccurredAt)).ToListAsync();
+        }
+
+        private async Task<Dictionary<int, DateTime>> LoadLastActivityAsync()
+            => await _db.History.AsNoTracking().Where(h => h.CreatedByUserId != null)
+                .GroupBy(h => h.CreatedByUserId!.Value).Select(g => new { UserId = g.Key, At = g.Max(x => x.OccurredAt) })
+                .ToDictionaryAsync(x => x.UserId, x => x.At);
+
+        private static List<MarketingMemberStatsDto> BuildMemberRows(IEnumerable<(int Id, string Name, string? ProfilePicture)> members,
+            List<LeadRow> leads, List<ContactRow> contacts, Dictionary<int, DateTime> lastActivity, DateTime? fromUtc, DateTime? toUtc)
+        {
+            bool InPeriod(DateTime? at) => at != null && (fromUtc == null || at >= fromUtc) && (toUtc == null || at < toUtc);
+            return members.Select(m => new MarketingMemberStatsDto
+            {
+                UserId = m.Id, Name = m.Name, ProfilePicture = m.ProfilePicture,
+                OnBench = leads.Count(l => l.OwnerUserId == m.Id && MarketingValues.IsOpen(l.Stage)),
+                HotLeads = leads.Count(l => l.OwnerUserId == m.Id && MarketingValues.IsOpen(l.Stage) && MarketingValues.TemperatureOf(l.Score) == "Hot"),
+                LeadsPickedUp = leads.Count(l => l.OwnerUserId == m.Id && InPeriod(l.PickedUpAt)),
+                ClosedLeads = leads.Count(l => l.OwnerUserId == m.Id && l.Stage == MarketingValues.Closed),
+                CustomersWon = leads.Count(l => l.OwnerUserId == m.Id && l.Stage == MarketingValues.Closed && l.CloseReason == "Became a customer"),
+                EmailsSent = contacts.Count(c => c.CreatedByUserId == m.Id && c.Kind == "Email sent"),
+                Replies = contacts.Count(c => c.CreatedByUserId == m.Id && c.Kind == "Reply received"),
+                Calls = contacts.Count(c => c.CreatedByUserId == m.Id && c.Kind == "Call"),
+                LastActivityAt = lastActivity.TryGetValue(m.Id, out var at) ? Utc(at) : null,
+            }).ToList();
+        }
+
+        /// <summary>All-time member figures for the People panel (3 queries, however many people).</summary>
+        public async Task<Dictionary<int, MarketingMemberStatsDto>> MemberStatsAsync(IReadOnlyCollection<int> userIds)
+        {
+            if (userIds.Count == 0) return [];
+            var leads = await LoadLeadRowsAsync();
+            var contacts = await LoadContactRowsAsync(null, null);
+            var rows = BuildMemberRows(userIds.Select(id => (id, "", (string?)null)), leads, contacts, new Dictionary<int, DateTime>(), null, null);
+            return rows.ToDictionary(r => r.UserId);
         }
 
         // ---------- lists ----------
@@ -754,15 +866,31 @@ namespace TeamTrack.Marketing.Services
 
         private static string Squash(string? v) => string.Join(' ', (v ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
 
-        public async Task<WsResult<List<LeadSummaryDto>>> BenchAsync(CurrentUser user, string? status)
+        public async Task<WsResult<List<LeadSummaryDto>>> BenchAsync(CurrentUser user, string? status, string? search = null)
         {
+            // status: open (default) | closed | all | dnd (Do Not Disturb) | a lead stage: New, Contacted, Replied, Interested, Closed
             var mode = string.IsNullOrWhiteSpace(status) ? "open" : status.Trim().ToLowerInvariant();
-            if (mode is not ("open" or "closed" or "all"))
-                return WsResult<List<LeadSummaryDto>>.Fail(400, "status must be open, closed or all.");
+            var stage = MarketingValues.Stages.FirstOrDefault(s => s.Equals(mode, StringComparison.OrdinalIgnoreCase));
+            if (mode is not ("open" or "closed" or "all" or "dnd") && stage == null)
+                return WsResult<List<LeadSummaryDto>>.Fail(400,
+                    "status must be open, closed, all, dnd, or a stage (New, Contacted, Replied, Interested, Closed).");
 
-            var q = _db.Leads.AsNoTracking().Where(l => l.OwnerUserId == user.Id && l.DndAt == null);
-            if (mode == "open") q = q.Where(l => l.Stage != MarketingValues.Closed);
-            else if (mode == "closed") q = q.Where(l => l.Stage == MarketingValues.Closed);
+            var mine = _db.Leads.AsNoTracking().Where(l => l.OwnerUserId == user.Id);
+            IQueryable<MkLead> q;
+            if (mode == "dnd") q = mine.Where(l => l.DndAt != null);
+            else
+            {
+                q = mine.Where(l => l.DndAt == null);
+                if (stage != null) q = q.Where(l => l.Stage == stage);
+                else if (mode == "open") q = q.Where(l => l.Stage != MarketingValues.Closed);
+                else if (mode == "closed") q = q.Where(l => l.Stage == MarketingValues.Closed);
+            }
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var s = search.Trim().ToLower();
+                q = q.Where(l => l.Name.ToLower().Contains(s) || l.Company.ToLower().Contains(s)
+                    || l.Email.ToLower().Contains(s) || l.Title.ToLower().Contains(s));
+            }
 
             var items = await ToSummariesAsync(await q.ToListAsync(), user);
             return WsResult<List<LeadSummaryDto>>.Ok(items.OrderByDescending(i => i.PickedUpAt ?? i.CreatedAt).ToList());

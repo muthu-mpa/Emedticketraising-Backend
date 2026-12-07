@@ -128,6 +128,15 @@ namespace TeamTrack.Controllers
         }
 
 
+        /// <summary>Tabs for the Work Items card: All plus one per status, each with its count (respects projectId).</summary>
+        [HttpGet("admin/workitems/tabs")]
+        [Authorize(Roles = "ProductManager")]
+        public async Task<IActionResult> GetAdminWorkItemTabs([FromQuery] int? projectId)
+        {
+            var result = await _dashboardService.GetAdminWorkItemTabsAsync(projectId);
+            return Ok(ApiResponse<List<WorkItemTabDto>>.SuccessResponse(result, "Work item tabs fetched successfully"));
+        }
+
         [HttpGet("admin/workitems")]
         [Authorize(Roles = "ProductManager")]
         public async Task<IActionResult> GetAdminWorkItems(

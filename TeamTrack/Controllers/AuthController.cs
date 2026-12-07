@@ -196,6 +196,29 @@ namespace TeamTrack.Controllers
             return Ok(ApiResponse<string>.SuccessResponse(emailLower, "Email updated successfully"));
         }
 
+        [HttpPut("update-name")]
+        [Authorize]
+        public async Task<IActionResult> UpdateName([FromBody] UpdateNameRequestDto request, [FromServices] IRepository<User> userRepo)
+        {
+            var newName = request.Name?.Trim();
+            if (string.IsNullOrEmpty(newName))
+                return BadRequest(ApiResponse<string>.FailureResponse("Name is required"));
+            if (newName.Length > 100)
+                return BadRequest(ApiResponse<string>.FailureResponse("Name must be 100 characters or fewer"));
+
+            var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier);
+            if (userIdClaim == null) return Unauthorized(ApiResponse<string>.FailureResponse("Unauthorized"));
+            int userId = int.Parse(userIdClaim.Value);
+
+            var user = await userRepo.GetAsync(u => u.Id == userId);
+            if (user == null) return NotFound(ApiResponse<string>.FailureResponse("User not found"));
+
+            user.Name = newName;
+            await userRepo.SaveAsync();
+
+            return Ok(ApiResponse<string>.SuccessResponse(newName, "Name updated successfully"));
+        }
+
         [HttpPost("profile-picture")]
         [Authorize]
         public async Task<IActionResult> UploadProfilePicture(IFormFile file, [FromServices] IRepository<User> userRepo, [FromServices] IWebHostEnvironment env)

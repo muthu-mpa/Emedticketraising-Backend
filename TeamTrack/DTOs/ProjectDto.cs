@@ -101,6 +101,11 @@ namespace TeamTrack.DTOs
         public string? TargetRelease { get; set; }
     }
 
+    public class UpdateWorkItemLabelsRequestDto
+    {
+        public string? Labels { get; set; }
+    }
+
     public class UpdateWorkItemDueDateRequestDto
     {
         public DateTime? DueDate { get; set; }
