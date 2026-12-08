@@ -12,19 +12,22 @@ namespace TeamTrack.Services
         private readonly IRepository<Bug> _bugRepo;
         private readonly IRepository<User> _userRepo;
         private readonly IRepository<DailyStatusNote> _noteRepo;
+        private readonly IRepository<Product> _productRepo;
 
         public DashboardService(
             IRepository<Project> projectRepo,
             IRepository<WorkItem> workItemRepo,
             IRepository<Bug> bugRepo,
             IRepository<User> userRepo,
-            IRepository<DailyStatusNote> noteRepo)
+            IRepository<DailyStatusNote> noteRepo,
+            IRepository<Product> productRepo)
         {
             _projectRepo = projectRepo;
             _workItemRepo = workItemRepo;
             _bugRepo = bugRepo;
             _userRepo = userRepo;
             _noteRepo = noteRepo;
+            _productRepo = productRepo;
         }
 
         public async Task<DashboardResponseDto> GetDashboardAsync()
@@ -152,10 +155,10 @@ namespace TeamTrack.Services
         }
 
 
-        public async Task<AdminDashboardResponseDto> GetAdminDashboardAsync(int? projectId, int? employeeId, DateTime? fromDate, DateTime? toDate)
+        public async Task<AdminDashboardResponseDto> GetAdminDashboardAsync(int? projectId, int? employeeId, DateTime? fromDate, DateTime? toDate, int? productId = null)
         {
             // Total counts (unfiltered)
-            var totalProjects = await _projectRepo.Query().CountAsync();
+            var totalProjects = await _productRepo.Query().CountAsync(); // "Total Products" card counts real Products
             var totalEmployees = await _userRepo.Query()
                 .Where(u => (u.UserType == "Employee" || u.UserType == "Marketing" || u.UserType == "Both") && u.IsActive)
                 .CountAsync();
@@ -167,6 +170,10 @@ namespace TeamTrack.Services
 
             if (projectId.HasValue)
                 query = query.Where(w => w.ProjectId == projectId.Value);
+
+            // Product filter: a work item belongs to a product through its Module (Module.ProductId).
+            if (productId.HasValue)
+                query = query.Where(w => w.Module != null && w.Module.ProductId == productId.Value);
 
             if (employeeId.HasValue)
                 query = query.Where(w => w.AssignedToUserId == employeeId.Value);
@@ -524,10 +531,11 @@ namespace TeamTrack.Services
             return hit.Key == null ? new[] { t.ToLower() } : hit.Statuses; // unknown value: match that raw status (usually nothing)
         }
 
-        public async Task<List<WorkItemTabDto>> GetAdminWorkItemTabsAsync(int? projectId)
+        public async Task<List<WorkItemTabDto>> GetAdminWorkItemTabsAsync(int? projectId, int? productId = null)
         {
             var q = _workItemRepo.Query().AsQueryable();
             if (projectId.HasValue) q = q.Where(w => w.ProjectId == projectId.Value);
+            if (productId.HasValue) q = q.Where(w => w.Module != null && w.Module.ProductId == productId.Value);
             var counts = await q.GroupBy(w => w.Status).Select(g => new { Status = g.Key, Count = g.Count() }).ToListAsync();
 
             var tabs = new List<WorkItemTabDto> { new() { Key = "all", Label = "All", Count = counts.Sum(c => c.Count) } };
@@ -539,7 +547,7 @@ namespace TeamTrack.Services
             return tabs;
         }
 
-        public async Task<PagedResult<WorkItemResponseDto>> GetAdminWorkItemsAsync(int? projectId, string tab, int page, int pageSize)
+        public async Task<PagedResult<WorkItemResponseDto>> GetAdminWorkItemsAsync(int? projectId, string tab, int page, int pageSize, int? productId = null)
         {
             var query = _workItemRepo.Query()
                 .Include(w => w.Project).ThenInclude(p => p.Client)
@@ -550,6 +558,9 @@ namespace TeamTrack.Services
 
             if (projectId.HasValue)
                 query = query.Where(w => w.ProjectId == projectId.Value);
+
+            if (productId.HasValue)
+                query = query.Where(w => w.Module != null && w.Module.ProductId == productId.Value);
 
             // tab = "all" (or empty) or one status key from WorkItemTabs; a tab can cover legacy spellings of the same status.
             var statuses = StatusesOfTab(tab);

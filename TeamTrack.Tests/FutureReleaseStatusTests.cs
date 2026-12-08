@@ -25,7 +25,7 @@ namespace TeamTrack.Tests
         private static DashboardService NewDashboardService(Kit k)
             => new(
                 new Repository<Project>(k.App), new Repository<WorkItem>(k.App), new Repository<Bug>(k.App),
-                new Repository<User>(k.App), new Repository<DailyStatusNote>(k.App));
+                new Repository<User>(k.App), new Repository<DailyStatusNote>(k.App), new Repository<Product>(k.App));
 
         // Project lead = Priya (1, created the project), reporter = Ravi (2), assignee = Asha (3), actor = Ben (4).
         private static async Task<WorkItem> AddItemAsync(Kit k, string status, string workType = "Task", int? assignee = 3)

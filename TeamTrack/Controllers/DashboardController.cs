@@ -34,9 +34,10 @@ namespace TeamTrack.Controllers
             [FromQuery] int? projectId,
             [FromQuery] int? employeeId,
             [FromQuery] DateTime? fromDate,
-            [FromQuery] DateTime? toDate)
+            [FromQuery] DateTime? toDate,
+            [FromQuery] int? productId = null)
         {
-            var result = await _dashboardService.GetAdminDashboardAsync(projectId, employeeId, fromDate, toDate);
+            var result = await _dashboardService.GetAdminDashboardAsync(projectId, employeeId, fromDate, toDate, productId);
             return Ok(ApiResponse<AdminDashboardResponseDto>.SuccessResponse(result, "Admin dashboard fetched successfully"));
         }
 
@@ -131,9 +132,9 @@ namespace TeamTrack.Controllers
         /// <summary>Tabs for the Work Items card: All plus one per status, each with its count (respects projectId).</summary>
         [HttpGet("admin/workitems/tabs")]
         [Authorize(Roles = "ProductManager")]
-        public async Task<IActionResult> GetAdminWorkItemTabs([FromQuery] int? projectId)
+        public async Task<IActionResult> GetAdminWorkItemTabs([FromQuery] int? projectId, [FromQuery] int? productId = null)
         {
-            var result = await _dashboardService.GetAdminWorkItemTabsAsync(projectId);
+            var result = await _dashboardService.GetAdminWorkItemTabsAsync(projectId, productId);
             return Ok(ApiResponse<List<WorkItemTabDto>>.SuccessResponse(result, "Work item tabs fetched successfully"));
         }
 
@@ -143,9 +144,10 @@ namespace TeamTrack.Controllers
             [FromQuery] int? projectId,
             [FromQuery] string tab = "all",
             [FromQuery] int page = 1,
-            [FromQuery] int pageSize = 20)
+            [FromQuery] int pageSize = 20,
+            [FromQuery] int? productId = null)
         {
-            var result = await _dashboardService.GetAdminWorkItemsAsync(projectId, tab, page, pageSize);
+            var result = await _dashboardService.GetAdminWorkItemsAsync(projectId, tab, page, pageSize, productId);
             return Ok(ApiResponse<PagedResult<WorkItemResponseDto>>.SuccessResponse(result, "Work items fetched successfully"));
         }
 

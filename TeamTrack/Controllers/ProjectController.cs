@@ -1007,6 +1007,26 @@ namespace TeamTrack.Controllers
             return Ok(ApiResponse<List<CommentResponseDto>>.SuccessResponse(result, "Comments fetched successfully"));
         }
 
+        /// <summary>Looks a work item up by its issue number (e.g. PRJ-014-002), so the details page can use it in the URL.</summary>
+        [HttpGet("workitems/by-number/{workNumber}")]
+        [Authorize(Roles = "Employee,ProductManager")]
+        public async Task<IActionResult> GetWorkItemByNumber(string workNumber, [FromServices] IRepository<WorkItem> workItemRepo)
+        {
+            var key = (workNumber ?? string.Empty).Trim().ToLower();
+            var id = await workItemRepo.Query()
+                .Where(w => w.WorkNumber.ToLower() == key)
+                .Select(w => (int?)w.Id)
+                .FirstOrDefaultAsync();
+            if (id == null)
+                return NotFound(ApiResponse<string>.FailureResponse("WorkItem not found"));
+
+            var result = await _projectService.GetWorkItemByIdAsync(id.Value);
+            if (result == null)
+                return NotFound(ApiResponse<string>.FailureResponse("WorkItem not found"));
+
+            return Ok(ApiResponse<WorkItemResponseDto>.SuccessResponse(result, "WorkItem fetched successfully"));
+        }
+
         [HttpGet("workitems/{workItemId}")]
         [Authorize(Roles = "Employee,ProductManager")]
         public async Task<IActionResult> GetWorkItemById(int workItemId)
