@@ -13,6 +13,7 @@ namespace TeamTrack.Services
         private readonly IRepository<User> _userRepo;
         private readonly IRepository<DailyStatusNote> _noteRepo;
         private readonly IRepository<Product> _productRepo;
+        private readonly IRepository<UserExportPreference> _exportPrefRepo;
 
         public DashboardService(
             IRepository<Project> projectRepo,
@@ -20,7 +21,8 @@ namespace TeamTrack.Services
             IRepository<Bug> bugRepo,
             IRepository<User> userRepo,
             IRepository<DailyStatusNote> noteRepo,
-            IRepository<Product> productRepo)
+            IRepository<Product> productRepo,
+            IRepository<UserExportPreference> exportPrefRepo)
         {
             _projectRepo = projectRepo;
             _workItemRepo = workItemRepo;
@@ -28,6 +30,7 @@ namespace TeamTrack.Services
             _userRepo = userRepo;
             _noteRepo = noteRepo;
             _productRepo = productRepo;
+            _exportPrefRepo = exportPrefRepo;
         }
 
         public async Task<DashboardResponseDto> GetDashboardAsync()
@@ -315,11 +318,11 @@ namespace TeamTrack.Services
             };
         }
 
-        public async Task<byte[]> ExportAdminCsvAsync(int? projectId, int? employeeId, DateTime? fromDate, DateTime? toDate, string? status, string? priority, string? workType, int? moduleId, int? clientId, string? raisedBuild, string? fixedBuild, string? columns)
+        public async Task<byte[]> ExportAdminCsvAsync(int userId, int? projectId, int? employeeId, DateTime? fromDate, DateTime? toDate, string? status, string? priority, string? workType, int? moduleId, int? clientId, string? raisedBuild, string? fixedBuild, string? columns)
         {
             var query = BuildExportQuery(projectId, employeeId, fromDate, toDate, status, priority, workType, moduleId, clientId, raisedBuild, fixedBuild);
             var workItems = await query.OrderByDescending(w => w.CreatedAt).ToListAsync();
-            return GenerateCsv(workItems, columns);
+            return GenerateCsv(workItems, await ResolveColumnsAsync(userId, columns));
         }
 
         public async Task<byte[]> ExportEmployeeCsvAsync(int userId, int? projectId, DateTime? fromDate, DateTime? toDate, string? status, string? priority, string? workType, int? moduleId, int? clientId, string? raisedBuild, string? fixedBuild, string? columns)
@@ -334,12 +337,13 @@ namespace TeamTrack.Services
             query = query.Where(w => w.ProjectId.HasValue && memberProjectIds.Contains(w.ProjectId.Value));
 
             var workItems = await query.OrderByDescending(w => w.CreatedAt).ToListAsync();
-            return GenerateCsv(workItems, columns);
+            return GenerateCsv(workItems, await ResolveColumnsAsync(userId, columns));
         }
 
         private static readonly Dictionary<string, Func<WorkItem, string>> ColumnMap = new(StringComparer.OrdinalIgnoreCase)
         {
             { "WorkNumber", w => Escape(w.WorkNumber) },
+            { "Code", w => Escape(w.WorkNumber) }, // alias of WorkNumber (UI label)
             { "Title", w => Escape(w.Title) },
             { "Description", w => Escape(w.Description) },
               { "Status", w => Escape(GetStatusLabel(w.Status)) },
@@ -349,8 +353,6 @@ namespace TeamTrack.Services
             { "CreatedBy", w => Escape(w.CreatedBy?.Name) },
             { "ProjectName", w => Escape(w.Project?.Name) },
             { "ModuleName", w => Escape(w.Module?.Name) },
-            { "Severity", w => "" },
-            { "IssueType", w => "" },
             { "EpicName", w => Escape(w.EpicName) },
             { "RaisedBuild", w => Escape(w.RaisedBuild) },
             { "FixedBuild", w => Escape(w.FixedBuild) },
@@ -362,23 +364,61 @@ namespace TeamTrack.Services
             { "UpdatedAt", w => w.UpdatedAt.ToString("dd/MM/yyyy HH:mm") }
         };
 
+        public const string ExportPrefKey = "WorkItemExport";
+
+        /// <summary>Validates names against ColumnMap (case-insensitive), keeps order, drops unknown/duplicates.
+        /// "Code" and "WorkNumber" are the same column, so only the first of the two is kept.</summary>
+        private static List<string> NormalizeColumns(IEnumerable<string?>? names)
+        {
+            var result = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (names == null) return result;
+            foreach (var raw in names)
+            {
+                var n = raw?.Trim();
+                if (string.IsNullOrEmpty(n) || !ColumnMap.ContainsKey(n)) continue;
+                var canonical = n.Equals("Code", StringComparison.OrdinalIgnoreCase) ? "WorkNumber" : n;
+                if (!seen.Add(canonical)) continue;
+                result.Add(ColumnMap.Keys.First(k => k.Equals(n, StringComparison.OrdinalIgnoreCase)));
+            }
+            return result;
+        }
+
+        public async Task<List<string>> GetExportColumnPreferenceAsync(int userId)
+        {
+            var pref = await _exportPrefRepo.Query().AsNoTracking()
+                .FirstOrDefaultAsync(p => p.UserId == userId && p.Key == ExportPrefKey);
+            return pref == null ? new List<string>() : NormalizeColumns(pref.Columns.Split(','));
+        }
+
+        public async Task<List<string>> SaveExportColumnPreferenceAsync(int userId, IEnumerable<string>? columns)
+        {
+            var cleaned = NormalizeColumns(columns);
+            var pref = await _exportPrefRepo.GetAsync(p => p.UserId == userId && p.Key == ExportPrefKey);
+            if (pref == null)
+            {
+                pref = new UserExportPreference { UserId = userId, Key = ExportPrefKey };
+                await _exportPrefRepo.AddAsync(pref);
+            }
+            pref.Columns = string.Join(",", cleaned);
+            pref.UpdatedAt = DateTime.UtcNow;
+            await _exportPrefRepo.SaveAsync();
+            return cleaned;
+        }
+
+        // Explicit `columns` wins; else the user's saved preference; else all columns (GenerateCsv).
+        private async Task<string?> ResolveColumnsAsync(int userId, string? columns)
+        {
+            if (!string.IsNullOrWhiteSpace(columns)) return columns;
+            var saved = await GetExportColumnPreferenceAsync(userId);
+            return saved.Count > 0 ? string.Join(",", saved) : null;
+        }
+
         private static byte[] GenerateCsv(List<WorkItem> workItems, string? columns)
         {
-            // If columns specified, use only those; otherwise use all
-            var selectedColumns = new List<string>();
-
-            if (!string.IsNullOrWhiteSpace(columns))
-            {
-                foreach (var col in columns.Split(',', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    var trimmed = col.Trim();
-                    if (ColumnMap.ContainsKey(trimmed))
-                        selectedColumns.Add(trimmed);
-                }
-            }
-
+            var selectedColumns = NormalizeColumns(columns?.Split(',', StringSplitOptions.RemoveEmptyEntries));
             if (selectedColumns.Count == 0)
-                selectedColumns = ColumnMap.Keys.ToList();
+                selectedColumns = ColumnMap.Keys.Where(k => k != "Code").ToList();
 
             var sb = new System.Text.StringBuilder();
 

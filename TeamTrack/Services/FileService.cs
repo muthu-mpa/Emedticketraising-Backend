@@ -22,7 +22,7 @@
 //            if (!Directory.Exists(uploadsFolder))
 //                Directory.CreateDirectory(uploadsFolder);
 
-//            var fileName = $"{Guid.NewGuid()}{extension}";
+//            var fileName = BuildStoredFileName(file.FileName, extension);
 //            var filePath = Path.Combine(uploadsFolder, fileName);
 
 //            using (var stream = new FileStream(filePath, FileMode.Create))
@@ -80,7 +80,7 @@ namespace TeamTrack.Services
 
             if (!isVideo)
             {
-                var fileName = $"{Guid.NewGuid()}{extension}";
+                var fileName = BuildStoredFileName(file.FileName, extension);
                 var filePath = Path.Combine(uploadsFolder, fileName);
 
                 using (var stream = new FileStream(filePath, FileMode.Create))
@@ -113,14 +113,14 @@ namespace TeamTrack.Services
                 // Already under target size — no need to re-encode, just move it as-is
                 if (file.Length <= MaxVideoTargetSizeBytes)
                 {
-                    var directFileName = $"{Guid.NewGuid()}{extension}";
+                    var directFileName = BuildStoredFileName(file.FileName, extension);
                     var directPath = Path.Combine(uploadsFolder, directFileName);
                     File.Move(tempInputPath, directPath);
                     return $"/uploads/screenshots/{directFileName}";
                 }
 
                 // Bigger than 50 MB — compress to fit under the target size
-                var outputFileName = $"{Guid.NewGuid()}.mp4";
+                var outputFileName = BuildStoredFileName(file.FileName, ".mp4");
                 var outputPath = Path.Combine(uploadsFolder, outputFileName);
 
                 var mediaInfo = await FFmpeg.GetMediaInfo(tempInputPath);
@@ -172,6 +172,18 @@ namespace TeamTrack.Services
                 if (File.Exists(tempInputPath))
                     File.Delete(tempInputPath);
             }
+        }
+
+        // Stored as "{guid}__{original name}{ext}": the GUID keeps files unique on disk, and the
+        // original name after "__" lets the UI show / download the file under its real name.
+        private static string BuildStoredFileName(string? originalFileName, string extension)
+        {
+            var baseName = Path.GetFileNameWithoutExtension(Path.GetFileName(originalFileName ?? string.Empty));
+            var invalid = Path.GetInvalidFileNameChars().Concat(new[] { ',', '#', '%', '?', '&', '+', ';' }).ToArray();
+            baseName = new string(baseName.Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray()).Trim();
+            if (baseName.Length > 100) baseName = baseName.Substring(0, 100).Trim();
+            if (string.IsNullOrEmpty(baseName)) baseName = "file";
+            return $"{Guid.NewGuid()}__{baseName}{extension}";
         }
 
         public void DeleteScreenshot(string fileUrl)

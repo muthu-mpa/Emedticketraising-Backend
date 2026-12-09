@@ -37,6 +37,8 @@ namespace TeamTrack.DTOs
         public int? ProjectId { get; set; }
         public string? ProjectName { get; set; }
         public DateTime CreatedAt { get; set; }
+        public int? CreatedByUserId { get; set; }
+        public string? CreatedByName { get; set; }
     }
 
     public class CreateProductRequestDto

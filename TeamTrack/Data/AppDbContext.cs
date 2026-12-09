@@ -22,6 +22,8 @@ namespace TeamTrack.Data
         public DbSet<SoftwareBuild> SoftwareBuilds => Set<SoftwareBuild>();
         public DbSet<WorkItemActivityLog> WorkItemActivityLogs => Set<WorkItemActivityLog>();
         public DbSet<UserOtp> UserOtps => Set<UserOtp>();
+        public DbSet<UserExportPreference> UserExportPreferences => Set<UserExportPreference>();
+        public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -314,6 +316,7 @@ namespace TeamTrack.Data
                 entity.Property(p => p.Name).HasColumnName("name");
                 entity.Property(p => p.Description).HasColumnName("description");
                 entity.Property(p => p.ProjectId).HasColumnName("project_id");
+                entity.Property(p => p.CreatedByUserId).HasColumnName("created_by_user_id");
                 entity.Property(p => p.CreatedAt).HasColumnName("created_at");
                 entity.Property(p => p.UpdatedAt).HasColumnName("updated_at");
                 entity.HasIndex(p => p.ProductNumber).IsUnique();
@@ -321,7 +324,12 @@ namespace TeamTrack.Data
                 entity.HasOne(p => p.Project)
                       .WithMany()
                       .HasForeignKey(p => p.ProjectId)
-                      .IsRequired(false)
+                      .OnDelete(DeleteBehavior.SetNull);
+
+
+                entity.HasOne(p => p.CreatedBy)
+                      .WithMany()
+                      .HasForeignKey(p => p.CreatedByUserId)
                       .OnDelete(DeleteBehavior.SetNull);
             });
 
@@ -425,6 +433,37 @@ namespace TeamTrack.Data
                 entity.Property(o => o.Purpose).HasColumnName("purpose");
                 entity.Property(o => o.ExpiryTime).HasColumnName("expiry_time");
                 entity.Property(o => o.CreatedAt).HasColumnName("created_at");
+            });
+
+            modelBuilder.Entity<AuditLog>(entity =>
+            {
+                entity.ToTable("audit_logs");
+                entity.HasKey(a => a.Id);
+                entity.Property(a => a.Id).HasColumnName("id");
+                entity.Property(a => a.UserId).HasColumnName("user_id");
+                entity.Property(a => a.UserName).HasColumnName("user_name").HasMaxLength(200);
+                entity.Property(a => a.Action).HasColumnName("action").HasMaxLength(20);
+                entity.Property(a => a.EntityType).HasColumnName("entity_type").HasMaxLength(100);
+                entity.Property(a => a.EntityId).HasColumnName("entity_id").HasMaxLength(100);
+                entity.Property(a => a.OldValues).HasColumnName("old_values");
+                entity.Property(a => a.NewValues).HasColumnName("new_values");
+                entity.Property(a => a.IpAddress).HasColumnName("ip_address").HasMaxLength(64);
+                entity.Property(a => a.Timestamp).HasColumnName("timestamp");
+                entity.HasIndex(a => new { a.EntityType, a.EntityId });
+                entity.HasIndex(a => a.UserId);
+                entity.HasIndex(a => a.Timestamp);
+            });
+
+            modelBuilder.Entity<UserExportPreference>(entity =>
+            {
+                entity.ToTable("user_export_preferences");
+                entity.HasKey(p => p.Id);
+                entity.Property(p => p.Id).HasColumnName("id");
+                entity.Property(p => p.UserId).HasColumnName("user_id");
+                entity.Property(p => p.Key).HasColumnName("key").HasMaxLength(100);
+                entity.Property(p => p.Columns).HasColumnName("columns");
+                entity.Property(p => p.UpdatedAt).HasColumnName("updated_at");
+                entity.HasIndex(p => new { p.UserId, p.Key }).IsUnique();
             });
         }
     }

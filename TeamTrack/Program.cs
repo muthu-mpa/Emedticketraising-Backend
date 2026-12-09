@@ -17,8 +17,11 @@ using Xabe.FFmpeg.Downloader;
 var builder = WebApplication.CreateBuilder(args);
 
 // Database
-builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<AuditSaveChangesInterceptor>();
+builder.Services.AddDbContext<AppDbContext>((sp, options) =>
+    options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection"))
+           .AddInterceptors(sp.GetRequiredService<AuditSaveChangesInterceptor>()));
 
 // JWT Authentication
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -142,7 +145,22 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseMiddleware<TeamTrack.Middleware.ExceptionMiddleware>();
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    // Uploaded attachments are stored as "{guid}__{original name}{ext}". Send the original name in
+    // Content-Disposition so browsers save the file under its real name (still inline for previews).
+    OnPrepareResponse = ctx =>
+    {
+        var path = ctx.Context.Request.Path.Value ?? string.Empty;
+        if (!path.StartsWith("/uploads/screenshots/", StringComparison.OrdinalIgnoreCase)) return;
+        var stored = ctx.File.Name;
+        var idx = stored.IndexOf("__", StringComparison.Ordinal);
+        if (idx < 0 || idx + 2 >= stored.Length) return;
+        var cd = new Microsoft.Net.Http.Headers.ContentDispositionHeaderValue("inline");
+        cd.SetHttpFileName(stored.Substring(idx + 2));
+        ctx.Context.Response.Headers["Content-Disposition"] = cd.ToString();
+    }
+});
 app.UseCors("AllowAll");
 
 if (!app.Environment.IsDevelopment())

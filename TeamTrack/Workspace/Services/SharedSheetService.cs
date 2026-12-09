@@ -340,7 +340,7 @@ namespace TeamTrack.Workspace.Services
             var sheet = await _db.SharedSheets.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id);
             if (sheet == null) return NotFound<SheetFileDto>();
             if (!(await AccessAsync(user, sheet.Id, sheet.OwnerId)).CanView) return NoAccess<SheetFileDto>();
-            return WsResult<SheetFileDto>.Ok(new SheetFileDto { Bytes = XlsxConverter.Write(SheetBook.FromJson(sheet.Data)), FileName = SafeFileName(sheet.Title) + ".xlsx" });
+            return WsResult<SheetFileDto>.Ok(new SheetFileDto { Bytes = XlsxConverter.Write(SheetBook.FromJson(sheet.Data)), FileName = $"{SafeFileName(sheet.Title)}_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.xlsx" });
         }
 
         public async Task<WsResult<List<SheetHistoryDto>>> HistoryAsync(CurrentUser user, int id)

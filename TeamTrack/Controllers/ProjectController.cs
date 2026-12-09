@@ -177,7 +177,7 @@ namespace TeamTrack.Controllers
             try
             {
                 var result = await _projectService.CreateWorkItemAsync(projectId, request, userId);
-                return Ok(ApiResponse<WorkItemResponseDto>.SuccessResponse(result, "Work item created successfully"));
+                return Ok(ApiResponse<WorkItemResponseDto>.SuccessResponse(result, $"{result.WorkNumber} created successfully"));
             }
             catch (Exception ex)
             {
@@ -286,7 +286,7 @@ namespace TeamTrack.Controllers
             try
             {
                 var result = await _bugService.CreateBugWithScreenshotAsync(request, screenshot, userId);
-                return Ok(ApiResponse<BugResponseDto>.SuccessResponse(result, "Bug created successfully"));
+                return Ok(ApiResponse<BugResponseDto>.SuccessResponse(result, $"{result.BugNumber} created successfully"));
             }
             catch (Exception ex)
             {
@@ -1480,6 +1480,8 @@ namespace TeamTrack.Controllers
                     Description = p.Description,
                     ProjectId = p.ProjectId,
                     ProjectName = p.Project != null ? p.Project.Name : string.Empty,
+                    CreatedByUserId = p.CreatedByUserId,
+                    CreatedByName = p.CreatedBy != null ? p.CreatedBy.Name : null,
                     CreatedAt = p.CreatedAt
                 })
                 .ToListAsync();
@@ -1502,6 +1504,8 @@ namespace TeamTrack.Controllers
                     Description = p.Description,
                     ProjectId = p.ProjectId,
                     ProjectName = p.Project != null ? p.Project.Name : string.Empty,
+                    CreatedByUserId = p.CreatedByUserId,
+                    CreatedByName = p.CreatedBy != null ? p.CreatedBy.Name : null,
                     CreatedAt = p.CreatedAt
                 })
                 .ToListAsync();
@@ -1557,6 +1561,7 @@ namespace TeamTrack.Controllers
                     Name = request.Name.Trim(),
                     Description = request.Description?.Trim(),
                     ProjectId = linkedProjectId,
+                    CreatedByUserId = int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var productCreatorId) ? productCreatorId : null,
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
                 };
@@ -1568,6 +1573,7 @@ namespace TeamTrack.Controllers
 
                     var created = await productRepo.Query()
                         .Include(p => p.Project)
+                        .Include(p => p.CreatedBy)
                         .FirstOrDefaultAsync(p => p.Id == product.Id);
 
                     var dto = new ProductDto
@@ -1578,6 +1584,8 @@ namespace TeamTrack.Controllers
                         Description = created.Description,
                         ProjectId = created.ProjectId,
                         ProjectName = created.Project?.Name ?? string.Empty,
+                        CreatedByUserId = created.CreatedByUserId,
+                        CreatedByName = created.CreatedBy?.Name,
                         CreatedAt = created.CreatedAt
                     };
 
@@ -1864,6 +1872,7 @@ namespace TeamTrack.Controllers
 
             var created = await productRepo.Query()
                 .Include(p => p.Project)
+                        .Include(p => p.CreatedBy)
                 .FirstOrDefaultAsync(p => p.Id == product.Id);
 
             var dto = new ProductDto
@@ -1874,6 +1883,8 @@ namespace TeamTrack.Controllers
                 Description = created.Description,
                 ProjectId = created.ProjectId,
                 ProjectName = created.Project?.Name ?? string.Empty,
+                        CreatedByUserId = created.CreatedByUserId,
+                        CreatedByName = created.CreatedBy?.Name,
                 CreatedAt = created.CreatedAt
             };
 
@@ -2067,7 +2078,7 @@ namespace TeamTrack.Controllers
             {
                 var projectId = request.ProjectId ?? 0;
                 var result = await _projectService.CreateWorkItemAsync(projectId, request, userId);
-                return Ok(ApiResponse<WorkItemResponseDto>.SuccessResponse(result, "Work item created successfully"));
+                return Ok(ApiResponse<WorkItemResponseDto>.SuccessResponse(result, $"{result.WorkNumber} created successfully"));
             }
             catch (Exception ex)
             {

@@ -205,4 +205,13 @@ namespace TeamTrack.Models
         public DateTime ExpiryTime { get; set; } = DateTime.UtcNow.AddMinutes(10);
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     }
+
+    public class UserExportPreference
+    {
+        public int Id { get; set; }
+        public int UserId { get; set; }
+        public string Key { get; set; } = "WorkItemExport";
+        public string Columns { get; set; } = string.Empty; // comma-separated, order matters
+        public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    }
 }

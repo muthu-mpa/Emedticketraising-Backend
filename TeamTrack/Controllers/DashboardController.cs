@@ -70,8 +70,8 @@ namespace TeamTrack.Controllers
              [FromQuery] string? fixedBuild,
               [FromQuery] string? columns)
         {
-            var csvBytes = await _dashboardService.ExportAdminCsvAsync(projectId, employeeId, fromDate, toDate, status, priority, workType, moduleId, clientId, raisedBuild, fixedBuild, columns);
-            return File(csvBytes, "text/csv", "TeamTrack_Export.csv");
+            var csvBytes = await _dashboardService.ExportAdminCsvAsync(int.Parse(User.FindFirstValue(System.Security.Claims.ClaimTypes.NameIdentifier)!), projectId, employeeId, fromDate, toDate, status, priority, workType, moduleId, clientId, raisedBuild, fixedBuild, columns);
+            return File(csvBytes, "text/csv", $"TeamTrack_Export_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.csv");
         }
 
         [HttpGet("employee/export")]
@@ -91,7 +91,7 @@ namespace TeamTrack.Controllers
         {
             var userId = int.Parse(User.FindFirstValue(System.Security.Claims.ClaimTypes.NameIdentifier)!);
             var csvBytes = await _dashboardService.ExportEmployeeCsvAsync(userId, projectId, fromDate, toDate, status, priority, workType, moduleId, clientId, raisedBuild, fixedBuild, columns);
-            return File(csvBytes, "text/csv", "MyTasks_Export.csv");
+            return File(csvBytes, "text/csv", $"MyTasks_Export_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.csv");
 
 
         }
@@ -103,12 +103,30 @@ namespace TeamTrack.Controllers
         {
             var columns = new[]
             {
-                "WorkNumber", "Title", "Description", "Status", "Priority",
+                "Code", "Title", "Description", "Status", "Priority",
                 "WorkType", "AssignedTo", "CreatedBy", "ProjectName", "ModuleName",
-                "Severity", "IssueType", "EpicName", "RaisedBuild", "FixedBuild",
+                "EpicName", "RaisedBuild", "FixedBuild",
                 "Labels", "Team", "DueDate", "StartDate", "CreatedAt", "UpdatedAt"
             };
             return Ok(ApiResponse<string[]>.SuccessResponse(columns, "Available export columns"));
+        }
+
+        public class ExportColumnPreferenceRequest { public List<string>? Columns { get; set; } }
+
+        [HttpGet("export/columns/preference")]
+        public async Task<IActionResult> GetExportColumnPreference()
+        {
+            var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+            var cols = await _dashboardService.GetExportColumnPreferenceAsync(userId);
+            return Ok(ApiResponse<object>.SuccessResponse(new { columns = cols }, "Export column preference"));
+        }
+
+        [HttpPut("export/columns/preference")]
+        public async Task<IActionResult> SaveExportColumnPreference([FromBody] ExportColumnPreferenceRequest request)
+        {
+            var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+            var cols = await _dashboardService.SaveExportColumnPreferenceAsync(userId, request?.Columns);
+            return Ok(ApiResponse<object>.SuccessResponse(new { columns = cols }, "Export column preference saved"));
         }
 
 

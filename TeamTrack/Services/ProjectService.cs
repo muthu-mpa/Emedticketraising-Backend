@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+﻿using Microsoft.EntityFrameworkCore;
 using TeamTrack.DTOs;
 using TeamTrack.Middleware;
 using TeamTrack.Models;
@@ -252,49 +252,22 @@ namespace TeamTrack.Services
             if (project == null && resolvedProjectId.HasValue)
                 project = await _projectRepo.Query().FirstOrDefaultAsync(p => p.Id == resolvedProjectId.Value);
 
-            // Prefix: the project's number; the product number only when no project can be found at all
-            string prefix;
-            if (project != null && !string.IsNullOrWhiteSpace(project.ProjectNumber))
-            {
-                prefix = project.ProjectNumber;
-            }
-            else if (linkedModule?.Product != null && !string.IsNullOrWhiteSpace(linkedModule.Product.ProductNumber))
-            {
-                prefix = linkedModule.Product.ProductNumber;
-            }
-            else if (linkedClientModule?.Client?.Product != null && !string.IsNullOrWhiteSpace(linkedClientModule.Client.Product.ProductNumber))
-            {
-                prefix = linkedClientModule.Client.Product.ProductNumber;
-            }
-            else if (!string.IsNullOrWhiteSpace(requestProduct?.ProductNumber))
-            {
-                prefix = requestProduct.ProductNumber;
-            }
-            else
-            {
-                prefix = "WRK";
-            }
-
+            // Code format: <TYPE>-<N>, e.g. ISS-257, DEU-257, FUR-257, TAS-257. The type decides the prefix and the number
+            // comes from one sequence shared by every project/product (Pharmacy, Self Onboarding, ...), so codes no longer
+            // depend on which project or module the item belongs to.
             var isBug = request.WorkType != null && request.WorkType.ToLower() == "bug";
-            var prefixPattern = isBug ? $"{prefix}-BUG-" : $"{prefix}-";
+            var prefix = ResolveTypePrefix(request.WorkType);
 
-            // Existing numbers of exactly this series ("USE-231", or "USE-BUG-011" for bugs): the part after the prefix must be
-            // digits only, so another series that merely starts the same ("USE2-5", "USE-BUG-3" for tasks) never shifts the sequence.
-            var existingNumbers = (await _workItemRepo.Query()
-                    .Where(w => w.WorkNumber.StartsWith(prefixPattern))
-                    .Select(w => w.WorkNumber)
-                    .ToListAsync())
-                .Where(n => n.Length > prefixPattern.Length && n.Skip(prefixPattern.Length).All(char.IsDigit))
-                .ToList();
-
-            var baseSeq = NextSequenceNumber(existingNumbers);
+            // Highest trailing number among all existing codes, whatever their prefix (legacy "USE-247", "PHA-105", "USE-BUG-011" included)
+            var allNumbers = await _workItemRepo.Query().Select(w => w.WorkNumber).ToListAsync();
+            var baseSeq = NextSequenceNumber(allNumbers);
 
             WorkItem workItem = null!;
             const int maxAttempts = 30;
             for (var attempt = 0; attempt < maxAttempts; attempt++)
             {
                 var seq = baseSeq + attempt;
-                var workNumber = isBug ? $"{prefix}-BUG-{seq:D3}" : $"{prefix}-{seq:D3}";
+                var workNumber = $"{prefix}-{seq:D3}";
 
                 // Prevent collision before insert
                 var existsInDb = await _workItemRepo.Query().AnyAsync(w => w.WorkNumber == workNumber);
@@ -378,7 +351,7 @@ namespace TeamTrack.Services
                 for (var attempt = 0; attempt < maxAttempts; attempt++)
                 {
                     var seq = bugBaseSeq + attempt;
-                    var bugNum = attempt == 0 ? workItem.WorkNumber : $"{prefix}-BUG-{seq:D3}";
+                    var bugNum = attempt == 0 ? workItem.WorkNumber : $"{prefix}-{seq:D3}";
                     var bugExists = await _bugRepo.Query().AnyAsync(b => b.BugNumber == bugNum);
                     if (bugExists) continue;
 
@@ -705,6 +678,15 @@ namespace TeamTrack.Services
             };
         }
 
+        // Work type -> code prefix: Issue/Bug = ISS, Design Update = DEU, Functional Requirement(s) = FUR, anything else (Task, Epic...) = TAS
+        private static string ResolveTypePrefix(string? workType)
+        {
+            var t = (workType ?? "").Trim().ToLowerInvariant();
+            if (t == "bug" || t == "issue") return "ISS";
+            if (t == "design update") return "DEU";
+            if (t.StartsWith("functional requirement")) return "FUR";
+            return "TAS";
+        }
         // Returns 1 + the highest numeric suffix found among the given "PREFIX-###" style
         // numbers (e.g. "USE-BUG-011" -> 11). Falls back to count+1 only when nothing
         // parses, so a gap anywhere in the sequence can never collide with an existing number.
@@ -845,8 +827,9 @@ namespace TeamTrack.Services
         /// </summary>
         public static string ResolveWorkItemStatus(string? requestedStatus, bool isBug)
         {
+            // New items start as Open; the assigned team member moves them to Assigned.
             if (string.IsNullOrWhiteSpace(requestedStatus))
-                return "assigned";
+                return "open";
 
             var normalized = requestedStatus.Trim().ToLower();
 
