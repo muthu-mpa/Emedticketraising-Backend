@@ -34,6 +34,10 @@ namespace TeamTrack.Marketing.Services
         Task<WsResult<List<LeadSummaryDto>>> DoNotDisturbListAsync(CurrentUser user, string? search);
         Task<WsResult<LeadSummaryDto>> SetQueueDateAsync(CurrentUser user, Guid id, string? date);
         Task<WsResult<LeadDetailDto>> PickUpAsync(CurrentUser user, Guid id);
+        Task<WsResult<BulkPickUpResultDto>> PickUpManyAsync(CurrentUser user, IReadOnlyCollection<Guid>? ids);
+        Task<WsResult<LeadSummaryDto>> SaveToDatabaseAsync(CurrentUser user, Guid id, string? reason);
+        Task<WsResult<LeadSummaryDto>> RestoreFromDatabaseAsync(CurrentUser user, Guid id);
+        Task<WsResult<List<LeadSummaryDto>>> SavedAsync(CurrentUser user, QueueQuery query, bool mineOnly = false);
         Task<WsResult<LeadSummaryDto>> ReturnAsync(CurrentUser user, Guid id);
         Task<WsResult<LeadDetailDto>> SetStageAsync(CurrentUser user, Guid id, string? stage);
         Task<WsResult<LeadDetailDto>> SetScoreAsync(CurrentUser user, Guid id, int score);
@@ -121,7 +125,8 @@ namespace TeamTrack.Marketing.Services
                 WaitingInQueue = leads.Count(l => l.OwnerUserId == null && MarketingValues.IsOpen(l.Stage)),
                 Archived = archived,
                 DoNotDisturb = dnd,
-                OnMyBench = leads.Count(l => l.OwnerUserId == user.Id && MarketingValues.IsOpen(l.Stage)),
+                SavedToDb = leads.Count(l => l.Stage == SavedStage),
+                OnMyBench = leads.Count(l => l.OwnerUserId == user.Id && MarketingValues.IsOpen(l.Stage) && l.Stage != SavedStage),
                 ReplyRate = leadsWithEmail == 0 ? 0 : Math.Round(Math.Min(1.0, (double)leadsWithReply / leadsWithEmail), 4),
                 ByStage = MarketingValues.Stages.Select(s => new StageCountDto { Stage = s, Count = leads.Count(l => l.Stage == s) }).ToList(),
                 ByChannel = MarketingValues.Channels.Select(c => new ChannelCountDto { Channel = c, Count = leads.Count(l => l.Channel == c) }).ToList(),
@@ -170,7 +175,8 @@ namespace TeamTrack.Marketing.Services
                 TeamSize = members.Count,
                 LeadsTracked = leads.Count,
                 WaitingInQueue = leads.Count(l => l.OwnerUserId == null && MarketingValues.IsOpen(l.Stage)),
-                InProgress = leads.Count(l => l.OwnerUserId != null && MarketingValues.IsOpen(l.Stage)),
+                InProgress = leads.Count(l => l.OwnerUserId != null && MarketingValues.IsOpen(l.Stage) && l.Stage != SavedStage),
+                SavedToDb = leads.Count(l => l.Stage == SavedStage),
                 Closed = leads.Count(l => l.Stage == MarketingValues.Closed),
                 CustomersWon = leads.Count(l => l.Stage == MarketingValues.Closed && l.CloseReason == "Became a customer"),
                 Archived = archived,
@@ -871,9 +877,9 @@ namespace TeamTrack.Marketing.Services
             // status: open (default) | closed | all | dnd (Do Not Disturb) | a lead stage: New, Contacted, Replied, Interested, Closed
             var mode = string.IsNullOrWhiteSpace(status) ? "open" : status.Trim().ToLowerInvariant();
             var stage = MarketingValues.Stages.FirstOrDefault(s => s.Equals(mode, StringComparison.OrdinalIgnoreCase));
-            if (mode is not ("open" or "closed" or "all" or "dnd") && stage == null)
+            if (mode is not ("open" or "closed" or "all" or "dnd" or "saved") && stage == null)
                 return WsResult<List<LeadSummaryDto>>.Fail(400,
-                    "status must be open, closed, all, dnd, or a stage (New, Contacted, Replied, Interested, Closed).");
+                    "status must be open, closed, all, dnd, saved, or a stage.");
 
             var mine = _db.Leads.AsNoTracking().Where(l => l.OwnerUserId == user.Id);
             IQueryable<MkLead> q;
@@ -882,7 +888,8 @@ namespace TeamTrack.Marketing.Services
             {
                 q = mine.Where(l => l.DndAt == null);
                 if (stage != null) q = q.Where(l => l.Stage == stage);
-                else if (mode == "open") q = q.Where(l => l.Stage != MarketingValues.Closed);
+                else if (mode == "open") q = q.Where(l => l.Stage != MarketingValues.Closed && l.Stage != SavedStage);
+                else if (mode == "saved") q = q.Where(l => l.Stage == SavedStage);
                 else if (mode == "closed") q = q.Where(l => l.Stage == MarketingValues.Closed);
             }
             if (!string.IsNullOrWhiteSpace(search))
@@ -936,10 +943,139 @@ namespace TeamTrack.Marketing.Services
             return WsResult<LeadDetailDto>.Ok(await ToDetailAsync(fresh, user), "Moved to your work bench.");
         }
 
+        public const int MaxPickUpBatch = 200;
+        public const string SavedStage = "Save to DB";
+
+        /// <summary>Picks up several queue leads in one action. Each lead is claimed atomically; leads that cannot be taken are reported in skipped, the rest still move.</summary>
+        public async Task<WsResult<BulkPickUpResultDto>> PickUpManyAsync(CurrentUser user, IReadOnlyCollection<Guid>? ids)
+        {
+            var wanted = (ids ?? []).Where(i => i != Guid.Empty).Distinct().ToList();
+            if (wanted.Count == 0) return WsResult<BulkPickUpResultDto>.Fail(400, "Select at least one lead.");
+            if (wanted.Count > MaxPickUpBatch) return WsResult<BulkPickUpResultDto>.Fail(400, $"You can add at most {MaxPickUpBatch} leads at once.");
+
+            var found = await _db.Leads.AsNoTracking().Where(l => wanted.Contains(l.Id)).ToListAsync();
+            var result = new BulkPickUpResultDto { Requested = wanted.Count };
+            foreach (var id in wanted.Where(w => found.All(f => f.Id != w)))
+                result.Skipped.Add(new BulkPickUpSkippedDto { Id = id, Reason = "Lead not found." });
+
+            var now = Now;
+            var claimedIds = new List<Guid>();
+            await using var tx = await _db.Database.BeginTransactionAsync();
+            foreach (var lead in found)
+            {
+                string? reason =
+                    lead.OwnerUserId == user.Id ? "Already on your work bench."
+                    : lead.ArchivedAt != null ? "Archived."
+                    : lead.DndAt != null ? "On the Do Not Disturb list."
+                    : lead.OwnerUserId != null || !MarketingValues.IsOpen(lead.Stage) ? "Already picked up by someone else."
+                    : null;
+                if (reason == null)
+                {
+                    var claimed = await _db.Leads
+                        .Where(l => l.Id == lead.Id && l.OwnerUserId == null && l.Stage != MarketingValues.Closed && l.ArchivedAt == null && l.DndAt == null)
+                        .ExecuteUpdateAsync(s => s
+                            .SetProperty(l => l.OwnerUserId, (int?)user.Id)
+                            .SetProperty(l => l.PickedUpAt, (DateTime?)now)
+                            .SetProperty(l => l.UpdatedAt, now));
+                    if (claimed != 1) reason = "Already picked up by someone else.";
+                }
+                if (reason != null) { result.Skipped.Add(new BulkPickUpSkippedDto { Id = lead.Id, Reason = reason }); continue; }
+                AddEntry(lead.Id, "Picked up", now, user, text: "Moved to your work bench.");
+                claimedIds.Add(lead.Id);
+            }
+            if (claimedIds.Count > 0) AddActivity($"{user.Name} picked up {claimedIds.Count} lead{(claimedIds.Count == 1 ? "" : "s")}", now, user);
+            await _db.SaveChangesAsync();
+            await tx.CommitAsync();
+
+            var fresh = await _db.Leads.AsNoTracking().Where(l => claimedIds.Contains(l.Id)).ToListAsync();
+            result.Leads = await ToSummariesAsync(fresh, user);
+            result.PickedUp = result.Leads.Count;
+            return WsResult<BulkPickUpResultDto>.Ok(result,
+                result.PickedUp == 0 ? "No leads were added to your work bench." : $"{result.PickedUp} lead{(result.PickedUp == 1 ? "" : "s")} added to your work bench.");
+        }
+
+        /// <summary>Workbench → Database: for leads the team could not reach. Everything on the lead (details, history, files) is kept, plus when/who/why it was saved; it leaves the active workbench and shows in the Database tab.</summary>
+        public async Task<WsResult<LeadSummaryDto>> SaveToDatabaseAsync(CurrentUser user, Guid id, string? reason)
+        {
+            reason = Clean(reason);
+            if (reason != null && reason.Length > MaxDndReason) return WsResult<LeadSummaryDto>.Fail(400, $"The reason is too long (max {MaxDndReason} characters).");
+            var (lead, error) = await LoadOwnedAsync<LeadSummaryDto>(user, id);
+            if (error != null) return error;
+            if (lead!.Stage == SavedStage) return WsResult<LeadSummaryDto>.Fail(409, "This lead is already saved to the database.");
+            if (!MarketingValues.IsOpen(lead.Stage)) return WsResult<LeadSummaryDto>.Fail(409, "A closed lead cannot be saved to the database. Reopen it first.");
+            if (lead.DndAt != null) return WsResult<LeadSummaryDto>.Fail(409, "This lead is on the Do Not Disturb list.");
+
+            var now = Now;
+            var old = lead.Stage;
+            lead.Stage = SavedStage;
+            lead.SavedAt = now;
+            lead.SavedByUserId = user.Id;
+            lead.SavedReason = reason;
+            lead.UpdatedAt = now;
+            AddEntry(lead.Id, "Status", now, user, text: $"{old} → {SavedStage}" + (reason != null ? $" ({reason})" : " (saved to database)"));
+            AddActivity($"{user.Name} saved {lead.Name} to the database", now, user);
+            await _db.SaveChangesAsync();
+            return WsResult<LeadSummaryDto>.Ok((await ToSummariesAsync([lead], user))[0], "Saved to the database.");
+        }
+
+        /// <summary>Database → Workbench: any marketing user can take a saved lead back onto their own work bench (stage New, saved info cleared, history kept).</summary>
+        public async Task<WsResult<LeadSummaryDto>> RestoreFromDatabaseAsync(CurrentUser user, Guid id)
+        {
+            var lead = await _db.Leads.FirstOrDefaultAsync(l => l.Id == id);
+            if (lead == null) return NotFound<LeadSummaryDto>();
+            if (lead.Stage != SavedStage) return WsResult<LeadSummaryDto>.Fail(409, "This lead is not saved in the database.");
+            if (lead.ArchivedAt != null) return WsResult<LeadSummaryDto>.Fail(409, "This lead is archived. Restore it first.");
+
+            var now = Now;
+            lead.Stage = "New";
+            lead.SavedAt = null; lead.SavedByUserId = null; lead.SavedReason = null;
+            lead.OwnerUserId = user.Id;
+            lead.PickedUpAt = now;
+            lead.UpdatedAt = now;
+            AddEntry(lead.Id, "Status", now, user, text: $"{SavedStage} → New (moved back to your work bench)");
+            AddActivity($"{user.Name} moved {lead.Name} from the database back to the work bench", now, user);
+            await _db.SaveChangesAsync();
+            return WsResult<LeadSummaryDto>.Ok((await ToSummariesAsync([lead], user))[0], "Moved back to your work bench.");
+        }
+
+        /// <summary>The Database tab: leads saved to the database (team-wide), most recently saved first. Filters: search, channel, campaign, temperature, month (of saved date); mineOnly = only ones I saved.</summary>
+        public async Task<WsResult<List<LeadSummaryDto>>> SavedAsync(CurrentUser user, QueueQuery query, bool mineOnly = false)
+        {
+            var bad = Validate(query.Channel, MarketingValues.Channels, "channel")
+                ?? Validate(query.Campaign, MarketingValues.Campaigns, "campaign")
+                ?? Validate(query.Temperature, MarketingValues.Temperatures, "temperature");
+            if (bad != null) return WsResult<List<LeadSummaryDto>>.Fail(400, bad);
+
+            var q = _db.Leads.AsNoTracking().Where(l => l.Stage == SavedStage && l.ArchivedAt == null && l.DndAt == null);
+            if (mineOnly) q = q.Where(l => l.SavedByUserId == user.Id);
+            if (!string.IsNullOrWhiteSpace(query.Month))
+            {
+                if (!DateTime.TryParseExact(query.Month.Trim(), "yyyy-MM", CultureInfo.InvariantCulture, DateTimeStyles.None, out var from))
+                    return WsResult<List<LeadSummaryDto>>.Fail(400, "month must be in yyyy-MM format, e.g. 2026-11.");
+                var to = from.AddMonths(1);
+                q = q.Where(l => l.SavedAt >= from && l.SavedAt < to);
+            }
+            if (!string.IsNullOrWhiteSpace(query.Search))
+            {
+                var s = query.Search.Trim().ToLower();
+                q = q.Where(l => l.Name.ToLower().Contains(s) || l.Company.ToLower().Contains(s) || l.Email.ToLower().Contains(s) || l.Title.ToLower().Contains(s)
+                    || (l.PossibleEmail != null && l.PossibleEmail.ToLower().Contains(s)) || (l.OrgEmail != null && l.OrgEmail.ToLower().Contains(s)));
+            }
+            if (!string.IsNullOrWhiteSpace(query.Channel)) q = q.Where(l => l.Channel == query.Channel);
+            if (!string.IsNullOrWhiteSpace(query.Campaign)) q = q.Where(l => l.Campaign == query.Campaign);
+            if (query.Temperature == "Hot") q = q.Where(l => l.Score >= 70);
+            else if (query.Temperature == "Warm") q = q.Where(l => l.Score >= 40 && l.Score < 70);
+            else if (query.Temperature == "Cold") q = q.Where(l => l.Score < 40);
+
+            var items = await ToSummariesAsync(await q.ToListAsync(), user);
+            return WsResult<List<LeadSummaryDto>>.Ok(items.OrderByDescending(i => i.SavedAt ?? i.UpdatedAt).ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase).ToList());
+        }
+
         public async Task<WsResult<LeadSummaryDto>> ReturnAsync(CurrentUser user, Guid id)
         {
             var (lead, error) = await LoadOwnedAsync<LeadSummaryDto>(user, id);
             if (error != null) return error;
+            if (lead!.Stage == SavedStage) return WsResult<LeadSummaryDto>.Fail(409, "A lead saved to the database cannot be returned to the queue. Change its status first.");
             if (!MarketingValues.IsOpen(lead!.Stage)) return WsResult<LeadSummaryDto>.Fail(409, "A closed lead cannot be returned. Reopen it first.");
 
             var now = Now;
@@ -1121,7 +1257,7 @@ namespace TeamTrack.Marketing.Services
         // ---------- helpers ----------
 
         private static bool CanSee(MkLead lead, CurrentUser user)
-            => lead.OwnerUserId == user.Id || (lead.OwnerUserId == null && MarketingValues.IsOpen(lead.Stage)) || lead.DndAt != null; // the DND list is team-wide
+            => lead.OwnerUserId == user.Id || (lead.OwnerUserId == null && MarketingValues.IsOpen(lead.Stage)) || lead.DndAt != null || lead.Stage == SavedStage; // the DND list and the Database tab are team-wide
 
         private static WsResult<T> NotFound<T>() => WsResult<T>.Fail(404, "Lead not found.");
         private static WsResult<LeadDetailDto> AlreadyTaken() => WsResult<LeadDetailDto>.Fail(409, "This lead has already been picked up by someone else.");
@@ -1246,7 +1382,8 @@ namespace TeamTrack.Marketing.Services
             var stats = statRows.ToDictionary(x => x.LeadId);
             var names = await NamesAsync(leads.Where(l => l.OwnerUserId != null).Select(l => l.OwnerUserId!.Value)
                 .Concat(leads.Where(l => l.ArchivedByUserId != null).Select(l => l.ArchivedByUserId!.Value))
-                .Concat(leads.Where(l => l.DndByUserId != null).Select(l => l.DndByUserId!.Value)));
+                .Concat(leads.Where(l => l.DndByUserId != null).Select(l => l.DndByUserId!.Value))
+                .Concat(leads.Where(l => l.SavedByUserId != null).Select(l => l.SavedByUserId!.Value)));
 
             return leads.Select(l =>
             {
@@ -1266,9 +1403,11 @@ namespace TeamTrack.Marketing.Services
             dto.IsMine = l.OwnerUserId == user.Id;
             dto.IsDoNotDisturb = l.DndAt != null; dto.DndAt = Utc(l.DndAt); dto.DndReason = l.DndReason;
             dto.DndByName = l.DndByUserId != null && names.TryGetValue(l.DndByUserId.Value, out var db) ? db : null;
+            dto.SavedAt = Utc(l.SavedAt); dto.SavedReason = l.SavedReason;
+            dto.SavedByName = l.SavedByUserId != null && names.TryGetValue(l.SavedByUserId.Value, out var sb) ? sb : null;
             dto.ArchivedAt = Utc(l.ArchivedAt);
             dto.ArchivedByName = l.ArchivedByUserId != null && names.TryGetValue(l.ArchivedByUserId.Value, out var ab) ? ab : null;
-            dto.CreatedAt = Utc(l.CreatedAt); dto.PickedUpAt = Utc(l.PickedUpAt); dto.LastContactAt = Utc(lastContact); dto.EmailsSent = emails;
+            dto.CreatedAt = Utc(l.CreatedAt); dto.UpdatedAt = Utc(l.UpdatedAt); dto.PickedUpAt = Utc(l.PickedUpAt); dto.LastContactAt = Utc(lastContact); dto.EmailsSent = emails;
             return dto;
         }
 

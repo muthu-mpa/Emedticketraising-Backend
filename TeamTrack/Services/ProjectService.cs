@@ -1113,6 +1113,9 @@ namespace TeamTrack.Services
             }
         }
 
+        /// <summary>Stored in WorkItem.Team when a requirement is assigned to the Marketing Team.</summary>
+        public const string MarketingTeamName = "Marketing Team";
+
         public async Task<WorkItemResponseDto?> ReassignWorkItemAsync(int workItemId, ReassignWorkItemRequestDto request, int byUserId = 0)
         {
             var workItem = await _workItemRepo.GetAsync(w => w.Id == workItemId);
@@ -1123,7 +1126,12 @@ namespace TeamTrack.Services
                 ? request.AssignedToUserId
                 : null;
 
+            // "Marketing Team" is a team assignment: no individual assignee, the team name is kept in Team.
+            var toMarketingTeam = !newAssigneeId.HasValue
+                && string.Equals(request.AssignedTeam?.Trim(), MarketingTeamName, StringComparison.OrdinalIgnoreCase);
             workItem.AssignedToUserId = newAssigneeId;
+            if (toMarketingTeam) workItem.Team = MarketingTeamName;
+            else if (string.Equals(workItem.Team, MarketingTeamName, StringComparison.OrdinalIgnoreCase)) workItem.Team = null; // now a person, or unassigned
             workItem.UpdatedAt = DateTime.UtcNow;
 
             await _workItemRepo.SaveAsync();

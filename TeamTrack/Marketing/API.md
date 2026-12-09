@@ -36,8 +36,8 @@ Anything else gives 403. Changing a lead (return, stage, score, close, history) 
 
 | Field | Values |
 |---|---|
-| stages | New, Contacted, Replied, Interested, Closed |
-| openStages | New, Contacted, Replied, Interested |
+| stages | New, Contacted, Replied, Interested, Demo, Contract, Pilot, Client, Declined (Not Interested), Do Not Disturb, Archive, Save to DB, Closed (legacy) |
+| openStages | New, Contacted, Replied, Interested, Demo, Contract, Pilot, Client, Declined (Not Interested), Do Not Disturb, Archive, Save to DB |
 | channels | Paid search, Social ads, Email, Webinar, Content download, Event, Organic, Referral |
 | campaigns | Spring product launch, Q4 webinar series, Buyer’s guide ebook, Pricing page retargeting, SaaS Connect trade show, Newsletter |
 | interests | Starter plan, Pro plan, Enterprise, Integrations, Not sure yet |
@@ -211,3 +211,18 @@ The schema comes from idempotent `CREATE TABLE IF NOT EXISTS` SQL (`MarketingSch
 - The demo email skips the login OTP **only in Development**. The guard is in `Services/OtpExemption.cs`, with tests.
 - Setup, user secrets and safe `dotnet ef` usage: see `Marketing/README.md`.
 - Tests: `TeamTrack.Tests/MarketingServiceTests.cs`. They use SQLite in memory and a fake clock.
+
+## Bulk pick-up and Save to DB
+
+| Endpoint | What it does |
+|---|---|
+| `POST /api/marketing/leads/pick-up` body `{ "ids": [guid,...] }` (max 200) | Adds the selected queue leads to my work bench in one call. Returns `{ requested, pickedUp, leads[], skipped[{id,reason}] }`; leads that cannot be taken (already picked up, archived, DND, not found) are skipped, the rest still move. |
+| `POST /api/marketing/leads/{id}/save-to-db` body `{ "reason": "optional" }` | Work bench → Database (could not reach the lead). Stage becomes `Save to DB`; details, history and files are kept; the lead leaves the open work bench (`bench?status=open` no longer returns it). |
+| `GET /api/marketing/leads/saved?search=&channel=&campaign=&temperature=&month=yyyy-MM&mine=true` | The Database tab (team-wide, newest saved first). Each lead carries savedAt, savedByName, savedReason. |
+| `POST /api/marketing/leads/{id}/restore-from-db` | Moves a saved lead back to my work bench (stage New). |
+
+A saved lead cannot be returned to the queue; change its stage to bring it back to the bench.
+
+## Requirements: assign to Marketing Team
+
+`PUT /api/project/workitems/{id}/reassign` (and the work item update) accept `assignedTeam: "Marketing Team"` with no `assignedToUserId`. It is stored in the work item's `team`, clears the individual assignee, and `GET requirements/mine` returns `assignedTeam` and `assignedToName = "Marketing Team"` (Marketing users also see requirements assigned to their team). Assigning a person afterwards clears the team.

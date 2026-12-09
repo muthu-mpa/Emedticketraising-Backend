@@ -123,6 +123,25 @@ namespace TeamTrack.Marketing.Controllers
         public async Task<IActionResult> History(Guid id, [FromQuery] int skip = 0, [FromQuery] int take = 20, [FromQuery] string? kinds = null)
             => Respond(await _marketing.HistoryAsync(Me, id, skip, take, kinds));
 
+        /// <summary>Adds several queue leads to my work bench at once. Body: { "ids": [guid, ...] } (max 200). Leads that cannot be taken come back in skipped[].</summary>
+        [HttpPost("leads/pick-up")]
+        public async Task<IActionResult> PickUpMany([FromBody] PickUpManyInput? body)
+            => body == null ? BadBody() : Respond(await _marketing.PickUpManyAsync(Me, body.Ids));
+
+        /// <summary>Moves a work-bench lead to the database (could not be reached). Details and history are kept; it leaves the active work bench.</summary>
+        [HttpPost("leads/{id:guid}/save-to-db")]
+        public async Task<IActionResult> SaveToDb(Guid id, [FromBody] SaveToDbInput? body = null) => Respond(await _marketing.SaveToDatabaseAsync(Me, id, body?.Reason));
+
+        /// <summary>Database tab → back to my work bench (stage New).</summary>
+        [HttpPost("leads/{id:guid}/restore-from-db")]
+        public async Task<IActionResult> RestoreFromDb(Guid id) => Respond(await _marketing.RestoreFromDatabaseAsync(Me, id));
+
+        /// <summary>Leads saved to the database (team-wide), most recently saved first.</summary>
+        [HttpGet("leads/saved")]
+        public async Task<IActionResult> Saved([FromQuery] string? search, [FromQuery] string? channel, [FromQuery] string? campaign,
+            [FromQuery] string? temperature, [FromQuery] string? month, [FromQuery] bool mine = false)
+            => Respond(await _marketing.SavedAsync(Me, new QueueQuery { Search = search, Channel = channel, Campaign = campaign, Temperature = temperature, Month = month }, mine));
+
         [HttpPost("leads/{id:guid}/pick-up")]
         public async Task<IActionResult> PickUp(Guid id) => Respond(await _marketing.PickUpAsync(Me, id));
 

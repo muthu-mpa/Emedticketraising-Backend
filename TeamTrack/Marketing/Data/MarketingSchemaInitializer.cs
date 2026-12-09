@@ -36,6 +36,8 @@ namespace TeamTrack.Marketing.Data
                 CONSTRAINT ""CK_mk_leads_score"" CHECK (score BETWEEN 0 AND 100),
                 CONSTRAINT ""CK_mk_leads_stage"" CHECK (stage IN ('New','Contacted','Replied','Interested','Closed'))
             );
+            ALTER TABLE mk_leads DROP CONSTRAINT IF EXISTS ""CK_mk_leads_stage"";
+            ALTER TABLE mk_leads ADD CONSTRAINT ""CK_mk_leads_stage"" CHECK (stage IN ('New','Contacted','Replied','Interested','Demo','Contract','Pilot','Client','Declined (Not Interested)','Do Not Disturb','Archive','Save to DB','Closed'));
             ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS org_phone text;
             ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS linked_in_url text;
             ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS possible_email text;
@@ -48,6 +50,11 @@ namespace TeamTrack.Marketing.Data
             ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS dnd_at timestamp with time zone;
             ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS dnd_by_user_id integer;
             ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS dnd_reason text;
+            ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS saved_at timestamp with time zone;
+            ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS saved_by_user_id integer;
+            ALTER TABLE mk_leads ADD COLUMN IF NOT EXISTS saved_reason text;
+            CREATE INDEX IF NOT EXISTS ""IX_mk_leads_saved_at"" ON mk_leads (saved_at);
+            UPDATE mk_leads SET saved_at = updated_at, saved_by_user_id = owner_user_id WHERE stage = 'Save to DB' AND saved_at IS NULL;
             CREATE INDEX IF NOT EXISTS ""IX_mk_leads_dnd_at"" ON mk_leads (dnd_at);
             CREATE INDEX IF NOT EXISTS ""IX_mk_leads_import_id"" ON mk_leads (import_id);
             CREATE INDEX IF NOT EXISTS ""IX_mk_leads_owner_user_id"" ON mk_leads (owner_user_id);

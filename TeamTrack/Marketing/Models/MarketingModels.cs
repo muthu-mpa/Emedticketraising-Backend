@@ -5,8 +5,10 @@ namespace TeamTrack.Marketing.Models
     {
         public const string Closed = "Closed";
 
-        public static readonly string[] Stages = ["New", "Contacted", "Replied", "Interested", "Closed"];
-        public static readonly string[] OpenStages = ["New", "Contacted", "Replied", "Interested"];
+        /// <summary>Stages offered in the Status dropdown. "Closed" is legacy: no longer offered, kept only for leads already closed.</summary>
+        public static readonly string[] OpenStages =
+            ["New", "Contacted", "Replied", "Interested", "Demo", "Contract", "Pilot", "Client", "Declined (Not Interested)", "Do Not Disturb", "Archive", "Save to DB"];
+        public static readonly string[] Stages = [.. OpenStages, "Closed"];
         public static readonly string[] Channels = ["Paid search", "Social ads", "Email", "Webinar", "Content download", "Event", "Organic", "Referral", "Excel import", "Manual entry"];
         public static readonly string[] Campaigns =
             ["Spring product launch", "Q4 webinar series", "Buyer’s guide ebook", "Pricing page retargeting", "SaaS Connect trade show", "Newsletter", "Excel import", "Manual entry"];
@@ -57,6 +59,10 @@ namespace TeamTrack.Marketing.Models
         public DateTime? DndAt { get; set; }
         public int? DndByUserId { get; set; }
         public string? DndReason { get; set; }
+        /// <summary>Set when the lead was saved to the database (could not be reached). Null = not saved. The stage is "Save to DB" while set.</summary>
+        public DateTime? SavedAt { get; set; }
+        public int? SavedByUserId { get; set; }
+        public string? SavedReason { get; set; }
 
         public ICollection<MkLeadHistoryEntry> History { get; set; } = [];
     }

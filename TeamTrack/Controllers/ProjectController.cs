@@ -127,8 +127,10 @@ namespace TeamTrack.Controllers
         public async Task<IActionResult> GetMyRequirements([FromQuery] string? status, [FromQuery] string? search, [FromServices] AppDbContext context)
         {
             var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+            var isMarketing = User.IsInRole("Marketing");
             var q = context.WorkItems.AsNoTracking()
-                .Where(w => w.CreatedByUserId == userId && w.WorkType == FunctionalRequirementType);
+                .Where(w => w.WorkType == FunctionalRequirementType
+                    && (w.CreatedByUserId == userId || (isMarketing && w.Team == ProjectService.MarketingTeamName)));
             if (!string.IsNullOrWhiteSpace(status) && status != "all")
                 q = q.Where(w => w.Status == status);
             if (!string.IsNullOrWhiteSpace(search))
@@ -145,7 +147,8 @@ namespace TeamTrack.Controllers
                     Priority = w.Priority,
                     ProjectId = w.ProjectId,
                     ProjectName = w.Project != null ? w.Project.Name : null,
-                    AssignedToName = w.AssignedTo != null ? w.AssignedTo.Name : null,
+                    AssignedToName = w.AssignedTo != null ? w.AssignedTo.Name : (w.Team == ProjectService.MarketingTeamName ? ProjectService.MarketingTeamName : null),
+                    AssignedTeam = w.Team == ProjectService.MarketingTeamName ? w.Team : null,
                     DueDate = w.DueDate,
                     CreatedAt = w.CreatedAt,
                     AttachmentUrls = w.AttachmentUrls
@@ -586,6 +589,14 @@ namespace TeamTrack.Controllers
             // Handle unassign or assign: null or <= 0 unassigns, > 0 assigns
             if (request.AssignedToUserId.HasValue)
                 workItem.AssignedToUserId = request.AssignedToUserId.Value > 0 ? request.AssignedToUserId : null;
+
+            // Marketing Team and an individual assignee are mutually exclusive.
+            if (request.AssignedToUserId > 0 && string.Equals(workItem.Team, ProjectService.MarketingTeamName, StringComparison.OrdinalIgnoreCase)
+                && request.Team == null)
+                workItem.Team = null;
+            else if (string.Equals(request.Team?.Trim(), ProjectService.MarketingTeamName, StringComparison.OrdinalIgnoreCase)
+                && !(request.AssignedToUserId > 0))
+                workItem.AssignedToUserId = null;
 
             if (request.AttachmentUrls != null)
                 workItem.AttachmentUrls = string.IsNullOrWhiteSpace(request.AttachmentUrls) ? null : request.AttachmentUrls.Trim();
@@ -2116,6 +2127,8 @@ namespace TeamTrack.Controllers
         public int? ProjectId { get; set; }
         public string? ProjectName { get; set; }
         public string? AssignedToName { get; set; }
+        /// <summary>"Marketing Team" when assigned to the team instead of a person; otherwise null.</summary>
+        public string? AssignedTeam { get; set; }
         public DateTime? DueDate { get; set; }
         public DateTime CreatedAt { get; set; }
         public string? AttachmentUrls { get; set; }

@@ -134,6 +134,8 @@ namespace TeamTrack.DTOs
     public class ReassignWorkItemRequestDto
     {
         public int? AssignedToUserId { get; set; }
+        /// <summary>Assign to a team instead of a person. Only "Marketing Team" is supported; it clears the individual assignee. Null/other = no team.</summary>
+        public string? AssignedTeam { get; set; }
     }
 
     public class UpdateWorkItemDescriptionRequestDto

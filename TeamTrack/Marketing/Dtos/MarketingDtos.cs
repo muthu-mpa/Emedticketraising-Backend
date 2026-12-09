@@ -42,6 +42,7 @@ namespace TeamTrack.Marketing.Dtos
         public bool IsMine { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime? PickedUpAt { get; set; }
+        public DateTime? UpdatedAt { get; set; }
         public DateTime? LastContactAt { get; set; }
         public int EmailsSent { get; set; }
         /// <summary>Set when the lead is archived (null for active leads).</summary>
@@ -52,6 +53,10 @@ namespace TeamTrack.Marketing.Dtos
         public DateTime? DndAt { get; set; }
         public string? DndReason { get; set; }
         public string? DndByName { get; set; }
+        /// <summary>Set when the lead is saved to the database (Database tab); null otherwise.</summary>
+        public DateTime? SavedAt { get; set; }
+        public string? SavedByName { get; set; }
+        public string? SavedReason { get; set; }
     }
 
     public class LeadDetailDto : LeadSummaryDto
@@ -162,6 +167,8 @@ namespace TeamTrack.Marketing.Dtos
         public int Archived { get; set; }
         /// <summary>Leads on the Do Not Disturb list.</summary>
         public int DoNotDisturb { get; set; }
+        /// <summary>Leads saved to the database (Database tab).</summary>
+        public int SavedToDb { get; set; }
         public int OnMyBench { get; set; }
         /// <summary>Leads with a reply ÷ leads with an email sent, as a fraction between 0 and 1 (0 when no emails).</summary>
         public double ReplyRate { get; set; }
@@ -186,6 +193,8 @@ namespace TeamTrack.Marketing.Dtos
         public int CustomersWon { get; set; }
         public int Archived { get; set; }
         public int DoNotDisturb { get; set; }
+        /// <summary>Leads saved to the database (Database tab).</summary>
+        public int SavedToDb { get; set; }
         /// <summary>Emails sent in the period.</summary>
         public int EmailsSent { get; set; }
         public int Replies { get; set; }
@@ -226,9 +235,20 @@ namespace TeamTrack.Marketing.Dtos
     // ---------- requests ----------
 
     public class StageInput { public string? Stage { get; set; } }
+    public class PickUpManyInput { public List<Guid>? Ids { get; set; } }
+
+    public class BulkPickUpResultDto
+    {
+        public int Requested { get; set; }
+        public int PickedUp { get; set; }
+        public List<LeadSummaryDto> Leads { get; set; } = [];
+        public List<BulkPickUpSkippedDto> Skipped { get; set; } = [];
+    }
+    public class BulkPickUpSkippedDto { public Guid Id { get; set; } public string Reason { get; set; } = ""; }
     public class ScoreInput { public int Score { get; set; } }
     public class DateInput { public string? Date { get; set; } }
     public class DndInput { public string? Reason { get; set; } }
+    public class SaveToDbInput { public string? Reason { get; set; } }
 
     /// <summary>A lead typed in by hand. Same fields as the Excel import sheet.</summary>
     public class ManualLeadInput

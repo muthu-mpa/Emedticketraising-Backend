@@ -534,7 +534,7 @@ namespace TeamTrack.Tests
         public void Lookups_serve_the_fixed_lists()
         {
             var l = new MarketingKit().Svc().Lookups();
-            Assert.Equal(new[] { "New", "Contacted", "Replied", "Interested", "Closed" }, l.Stages);
+            Assert.Equal(new[] { "New", "Contacted", "Replied", "Interested", "Demo", "Contract", "Pilot", "Client", "Declined (Not Interested)", "Do Not Disturb", "Archive", "Save to DB", "Closed" }, l.Stages);
             Assert.Equal(new[] { "Email sent", "Reply received", "Call", "Note", "WhatsApp", "LinkedIn", "Other" }, l.LoggableKinds);
             Assert.Contains("Buyer’s guide ebook", l.Campaigns);
             Assert.Equal(15,l.HistoryKinds.Length);
