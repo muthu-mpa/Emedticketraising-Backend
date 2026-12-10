@@ -316,6 +316,7 @@ using (var scope = app.Services.CreateScope())
 
             -- Product hierarchy restructuring
             ALTER TABLE products ALTER COLUMN project_id DROP NOT NULL;
+            ALTER TABLE products ADD COLUMN IF NOT EXISTS created_by_user_id integer NOT NULL DEFAULT 0;
             ALTER TABLE work_items ALTER COLUMN project_id DROP NOT NULL;
             ALTER TABLE clients ADD COLUMN IF NOT EXISTS product_id integer;
 
